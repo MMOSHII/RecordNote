@@ -1,0 +1,5 @@
+.env
+.venv
+.cmd_venv
+output/
+models/

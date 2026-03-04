@@ -1,0 +1,9 @@
+faster-whisper==1.2.1
+huggingface_hub==1.5.0
+librosa==0.11.0
+matplotlib==3.10.8
+numpy==2.2.6
+Resemblyzer==0.1.4
+scikit-learn==1.7.2
+sounddevice==0.5.5
+torch==2.10.0
