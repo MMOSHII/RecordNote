@@ -6,9 +6,6 @@ Meeting-oriented diarization (variable #speakers) using:
 - Temporal smoothing + merging
 Outputs: output/merged.json
 
-Install deps:
-  pip install resemblyzer librosa scikit-learn numpy torch
-
 Notes:
 - For best accuracy in real meetings, consider swapping VAD with webrtcvad or pyannote VAD.
 - This approach assumes one dominant speaker per segment window; strong overlap speech remains hard without a
@@ -37,8 +34,8 @@ from sklearn.metrics.pairwise import cosine_similarity
 # CONFIG
 # ==========================
 
-AUDIO_PATH = "output/Frieren： Beyond Journey's End - Episode 34 [Takarir Indonesia].wav"
-OUT_JSON = "output/Frieren： Beyond Journey's End - Episode 34 [Takarir Indonesia].json"
+AUDIO_PATH = "output/tester.wav"
+OUT_JSON = "output/tester.json"
 
 SAMPLE_RATE = 16000
 
@@ -303,5 +300,4 @@ def main() -> None:
     print("Tip: tune CLUSTER_DISTANCE_THRESHOLD (0.25-0.45) for your meeting recordings.")
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__": main()
