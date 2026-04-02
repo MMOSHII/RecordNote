@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -225,8 +226,8 @@ def _extract_json(text: str) -> dict:
 # =============================
 # Save
 # =============================
-def save_results(base: str, chunks, final_summary, json_summary): 
-    out = Path("output") 
+def save_results(base: str, file_path, chunks, final_summary, json_summary): 
+    out = Path(file_path) 
     out.mkdir(exist_ok=True)
     (out / f"{base}_chunk_summary.txt").write_text(
         "\n\n".join(chunks), encoding="utf-8"
@@ -235,13 +236,14 @@ def save_results(base: str, chunks, final_summary, json_summary):
     (out / f"{base}_summary.json").write_text(
         json.dumps(json_summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    print("Results saved to output/")
 
 
-# =============================
-# CLI
-# =============================
-def main(): 
+
+if __name__=="__main__": 
+    # =============================
+    # CLI
+    # =============================
+    # def main(): 
     parser = argparse.ArgumentParser( description="Conversation Summariser — multi-provider LLM" ) 
     parser.add_argument("file", help="Transcript file (.txt)") 
     parser.add_argument( "--provider", "-p", default="ollama", choices=list(PROVIDERS), help="LLM provider (default: ollama)", ) 
@@ -260,6 +262,5 @@ def main():
 
     if args.save:
         save_results(Path(args.file).stem, chunk_summaries, final_summary, json_summary)
-
-
-if name == "main": main()
+    
+    # main()

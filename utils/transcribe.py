@@ -3,18 +3,18 @@ from huggingface_hub import snapshot_download
 
 import os
 import numpy as np
+import tempfile
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 # ──────────────────────────────────────────────
-# Configuration — tuned for mid-range laptops
+# Configuration
 # ──────────────────────────────────────────────
 
 # Use "base" for speed, "small" for better accuracy, "medium" if you have ≥16 GB RAM.
-MODEL_SIZE = "medium"
+MODEL_SIZE = "large-v3"
 MODEL_DIR = f"models/faster-whisper-{MODEL_SIZE}"
 REPO_ID = f"Systran/faster-whisper-{MODEL_SIZE}"
-# MODEL_DIR = f"models/faster-whisper-medium-id"
-# REPO_ID = f"cahya/faster-whisper-medium-id"
 
 # Use ~physical core count (not logical/hyper-threaded).
 # 0 = let CTranslate2 auto-detect.
@@ -44,7 +44,7 @@ def get_model() -> WhisperModel:
     return _model
 
 
-def ensure_model():
+def ensure_model() -> None:
     """Download the model from Hugging Face if it isn't cached locally."""
     if not os.path.exists(MODEL_DIR) or not os.listdir(MODEL_DIR):
         print(f"Model '{MODEL_SIZE}' not found locally. Downloading…")
@@ -57,57 +57,104 @@ def ensure_model():
 
 
 # ──────────────────────────────────────────────
-# Transcription
+# Helpers
 # ──────────────────────────────────────────────
 
-def transcribe_audio(file_path: str, lang: str = "id") -> str:
+def _write_temp_wav(wav: np.ndarray, sr: int) -> str:
     """
-    Transcribe *file_path* and return timestamped text.
+    faster-whisper accepts a file path. We write a temp WAV for each diarized segment.
+    """
+    # Lazy import so transcribe.py can still be imported without soundfile at import-time
+    import soundfile as sf
 
-    Performance knobs (all safe for mid-range CPUs):
-      • beam_size=1        → greedy search, ~2-3x faster than beam=5
-      • vad_filter=True     → skips silence, big speedup on real audio
-      • condition_on_previous_text=False → avoids hallucination loops
+    fd, path = tempfile.mkstemp(suffix=".wav", prefix="seg_")
+    os.close(fd)
+    sf.write(path, wav.astype(np.float32), sr)
+    return path
+
+
+def transcribe_audio_to_text(file_path: str, lang: str = "id") -> str:
+    """
+    Backwards-compatible: transcribe a whole file and return timestamped text lines.
     """
     model = get_model()
 
     segments, info = model.transcribe(
         file_path,
         language=lang,
-        beam_size=1,                        # greedy decoding — much faster
-        vad_filter=True,                    # skip silent parts automatically
-        vad_parameters=dict(
-            min_silence_duration_ms=500,    # merge short pauses
-        ),
-        condition_on_previous_text=False,   # prevents repetition hallucinations
+        beam_size=1,
+        vad_filter=True,
+        vad_parameters=dict(min_silence_duration_ms=500),
+        condition_on_previous_text=False,
     )
 
-    print(f"Detected language: {info.language}  "
-          f"(probability {info.language_probability:.2%})")
-    print("\nTranscription:\n")
+    print(
+        f"Detected language: {info.language} "
+        f"(probability {info.language_probability:.2%})"
+    )
 
     lines: list[str] = []
-    for segment in segments:
-        text = segment.text.strip()
-        line = f"[{segment.start:.2f}s → {segment.end:.2f}s] {text}"
-        lines.append(line)
-
+    for seg in segments:
+        text = seg.text.strip()
+        lines.append(f"[{seg.start:.2f}s → {seg.end:.2f}s] {text}")
     return "\n".join(lines)
 
 
-# ──────────────────────────────────────────────
-# Entry point
-# ──────────────────────────────────────────────
+def transcribe_wav_segment(
+    wav: np.ndarray,
+    sr: int,
+    *,
+    lang: Optional[str] = "id",
+    prompt: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Transcribe an in-memory audio segment, returning:
+      - whisper_segments: list of {start, end, text} (times are relative to this segment)
+      - info: dict {language, language_probability, duration} (best-effort)
+    """
+    model = get_model()
+
+    tmp_path = _write_temp_wav(wav, sr)
+    try:
+        segments, info = model.transcribe(
+            tmp_path,
+            language=lang,
+            beam_size=1,
+            vad_filter=True,
+            vad_parameters=dict(min_silence_duration_ms=500),
+            condition_on_previous_text=False,
+            initial_prompt=prompt,
+        )
+
+        out: List[Dict[str, Any]] = []
+        for seg in segments:
+            out.append(
+                {
+                    "start": float(seg.start),
+                    "end": float(seg.end),
+                    "text": seg.text.strip(),
+                }
+            )
+
+        info_dict = {
+            "language": getattr(info, "language", None),
+            "language_probability": float(getattr(info, "language_probability", 0.0)),
+            "duration": float(getattr(info, "duration", 0.0)),
+        }
+        return out, info_dict
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
 
 if __name__ == "__main__":
-    audio_path = "output/Dokter Tirta Ngomongin Duit.wav"  # test input
+    audio_path = "output/tester.wav"  # test input
+    result = transcribe_audio_to_text(audio_path)
 
-    result = transcribe_audio(audio_path)
-
-    # Create txt file with same name
     wav_path = Path(audio_path)
     txt_path = wav_path.with_suffix(".txt")
-
     txt_path.write_text(result, encoding="utf-8")
 
     print(f"\nSaved transcription to: {txt_path}")

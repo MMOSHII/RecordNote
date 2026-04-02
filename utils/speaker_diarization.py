@@ -4,30 +4,28 @@ Meeting-oriented diarization (variable #speakers) using:
 - Resemblyzer embeddings per speech segment
 - Agglomerative clustering on cosine distance
 - Temporal smoothing + merging
-Outputs: output/merged.json
+
+Now also supports:
+- Transcription inside each diarized segment using faster-whisper (nested segments).
+Outputs: a single JSON with diarization + nested whisper segments.
 
 Notes:
-- For best accuracy in real meetings, consider swapping VAD with webrtcvad or pyannote VAD.
-- This approach assumes one dominant speaker per segment window; strong overlap speech remains hard without a
-  neural diarization model (pyannote, speechbrain).
+- Overlap speech remains hard without a neural diarization model (pyannote, speechbrain).
 """
 
 from __future__ import annotations
 
 import os
 import json
-import math
 import collections
 from dataclasses import dataclass
-from typing import List, Tuple, Optional
+from typing import Any, Dict, List, Tuple, Optional
 
 import numpy as np
 import torch
-import librosa
 
 from resemblyzer import VoiceEncoder, preprocess_wav
 from sklearn.cluster import AgglomerativeClustering
-from sklearn.metrics.pairwise import cosine_similarity
 
 
 # ==========================
@@ -40,29 +38,28 @@ OUT_JSON = "output/tester.json"
 SAMPLE_RATE = 16000
 
 # Frame-level VAD (hangover-based)
-VAD_FRAME_MS = 30                 # 20-30ms typical
+VAD_FRAME_MS = 30
 VAD_HOP_MS = 10
-VAD_DB_THRESHOLD = -35.0          # tune per audio
-VAD_MIN_SPEECH_SEC = 0.30         # discard tiny speech blips
-VAD_MIN_SILENCE_SEC = 0.25        # required silence to close a segment
-VAD_PAD_SEC = 0.15                # pad segments for embeddings
+VAD_DB_THRESHOLD = -35.0
+VAD_MIN_SPEECH_SEC = 0.30
+VAD_MIN_SILENCE_SEC = 0.25
+VAD_PAD_SEC = 0.15
 
-# Embeddings: create subsegments inside each VAD region to help clustering
-SUBSEG_SEC = 1.5                  # embedding window
+# Embeddings
+SUBSEG_SEC = 1.5
 SUBSEG_HOP_SEC = 0.75
 
 # Clustering
-# If you know typical max speakers, set it; else leave None.
 MAX_SPEAKERS: Optional[int] = None
-
-# Distance threshold for clustering (cosine distance). Smaller -> more clusters.
-# Good starting range for meetings: 0.25 - 0.45. Tune.
 CLUSTER_DISTANCE_THRESHOLD = 0.35
 
 # Smoothing/merging
-SMOOTH_WIN = 7                    # majority vote on neighbor labels (odd number)
-MERGE_GAP_SEC = 0.30              # merge same-speaker segments separated by small gaps
-MIN_SEGMENT_LEN_SEC = 0.40        # drop tiny final segments
+SMOOTH_WIN = 7
+MERGE_GAP_SEC = 0.30
+MIN_SEGMENT_LEN_SEC = 0.40
+
+# Transcription language (set None to let whisper auto-detect)
+TRANSCRIBE_LANG: Optional[str] = None
 
 
 # ==========================
@@ -116,7 +113,6 @@ def merge_segments(segments: List[Tuple[float, float, int]]) -> List[Tuple[float
         else:
             merged.append([s, e, spk])
 
-    # drop short
     out = []
     for s, e, spk in merged:
         if (e - s) >= MIN_SEGMENT_LEN_SEC:
@@ -125,7 +121,7 @@ def merge_segments(segments: List[Tuple[float, float, int]]) -> List[Tuple[float
 
 
 # ==========================
-# VAD (hangover segmentation)
+# VAD
 # ==========================
 
 def vad_segments(wav: np.ndarray, sr: int) -> List[Tuple[int, int]]:
@@ -146,7 +142,6 @@ def vad_segments(wav: np.ndarray, sr: int) -> List[Tuple[int, int]]:
     seg_start = 0
     silence_run = 0
 
-    # Convert frame indices to sample indices
     for i, is_voice in enumerate(voiced):
         t = i * hop
         if is_voice:
@@ -166,7 +161,6 @@ def vad_segments(wav: np.ndarray, sr: int) -> List[Tuple[int, int]]:
                     in_seg = False
                     silence_run = 0
 
-    # Close last
     if in_seg:
         seg_end = len(wav)
         if seg_end - seg_start >= min_speech:
@@ -198,7 +192,6 @@ def embed_subsegments(wav: np.ndarray, sr: int, segs: List[Tuple[int, int]]) -> 
 
         region = wav[s:e]
         if len(region) < win:
-            # Pad short regions to win length
             pad = win - len(region)
             region2 = np.pad(region, (0, pad), mode="constant")
             emb = encoder.embed_utterance(region2.astype(np.float32))
@@ -219,12 +212,6 @@ def embed_subsegments(wav: np.ndarray, sr: int, segs: List[Tuple[int, int]]) -> 
 # ==========================
 
 def cluster_embeddings(embs: np.ndarray) -> np.ndarray:
-    """
-    Agglomerative clustering using cosine distance.
-    If MAX_SPEAKERS is None, we use distance_threshold to choose #clusters.
-    """
-    # sklearn uses "metric" in newer versions; but "affinity" exists for older ones.
-    # We'll use metric="cosine" and linkage="average".
     if MAX_SPEAKERS is None:
         model = AgglomerativeClustering(
             n_clusters=None,
@@ -242,48 +229,36 @@ def cluster_embeddings(embs: np.ndarray) -> np.ndarray:
 
 
 # ==========================
-# MAIN
+# DIARIZE + TRANSCRIBE
 # ==========================
 
-def main() -> None:
-    ensure_dir(OUT_JSON)
-
-    # Prefer preprocess_wav on path for consistent normalization/resampling
-    wav = preprocess_wav(AUDIO_PATH)  # typically 16k mono float
-    sr = SAMPLE_RATE
-
-    # 1) VAD segments
+def diarize(wav: np.ndarray, sr: int) -> List[Dict[str, Any]]:
+    # 1) VAD
     speech_segs = vad_segments(wav, sr)
     if not speech_segs:
-        with open(OUT_JSON, "w", encoding="utf-8") as f:
-            json.dump([], f, indent=4)
-        print("No speech detected.")
-        return
+        return []
 
-    # 2) embeddings for subsegments
+    # 2) embeddings
     subs = embed_subsegments(wav, sr, speech_segs)
     if not subs:
-        with open(OUT_JSON, "w", encoding="utf-8") as f:
-            json.dump([], f, indent=4)
-        print("No embeddable speech segments.")
-        return
+        return []
 
     X = np.stack([s.emb for s in subs], axis=0)
 
     # 3) cluster
     labels = cluster_embeddings(X).astype(int).tolist()
 
-    # 4) temporal smoothing on subsegment labels
+    # 4) smoothing
     labels_sm = smooth_labels(labels, SMOOTH_WIN)
 
-    # 5) convert to segments (subsegment boundaries) and merge
+    # 5) subsegment -> merged segments
     raw_segments: List[Tuple[float, float, int]] = [
         (subs[i].start_s, subs[i].end_s, int(labels_sm[i]))
         for i in range(len(subs))
     ]
     merged = merge_segments(raw_segments)
 
-    # Optional: renumber speakers by total speaking time (speaker_0 = most talkative)
+    # Renumber speakers by talk time
     durations = collections.Counter()
     for s, e, spk in merged:
         durations[spk] += (e - s)
@@ -291,13 +266,70 @@ def main() -> None:
     remap = {spk: i for i, spk in enumerate(order)}
     merged = [(s, e, remap[spk]) for s, e, spk in merged]
 
-    out = [{"start": float(s), "end": float(e), "speaker": int(spk)} for s, e, spk in merged]
-    with open(OUT_JSON, "w", encoding="utf-8") as f:
+    return [{"start": float(s), "end": float(e), "speaker": int(spk)} for s, e, spk in merged]
+
+
+def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str] = TRANSCRIBE_LANG) -> None:
+    from utils import transcribe_wav_segment
+
+    ensure_dir(out_json)
+
+    # Full wav (16k mono float) for consistent segmentation
+    wav = preprocess_wav(audio_path)
+    sr = SAMPLE_RATE
+
+    diar_segments = diarize(wav, sr)
+
+    if not diar_segments:
+        with open(out_json, "w", encoding="utf-8") as f:
+            json.dump([], f, indent=4, ensure_ascii=False)
+        print("No speech detected.")
+        return
+
+    out: List[Dict[str, Any]] = []
+    for seg in diar_segments:
+        s = float(seg["start"])
+        e = float(seg["end"])
+        spk = int(seg["speaker"])
+
+        # slice samples
+        s_i = max(0, int(s * sr))
+        e_i = min(len(wav), int(e * sr))
+        chunk = wav[s_i:e_i]
+
+        whisper_segs, info = transcribe_wav_segment(chunk, sr, lang=lang)
+
+        # Convert whisper segment times to absolute timeline
+        whisper_abs: List[Dict[str, Any]] = []
+        for ws in whisper_segs:
+            whisper_abs.append(
+                {
+                    "start": float(ws["start"] + s),
+                    "end": float(ws["end"] + s),
+                    "text": ws["text"],
+                }
+            )
+
+        out.append(
+            {
+                "start": s,
+                "end": e,
+                "speaker": spk,
+                "whisper": whisper_abs,   # nested segments (B)
+                "text": " ".join([w["text"] for w in whisper_abs]).strip(),
+                "meta": {
+                    "language": info.get("language"),
+                    "language_probability": info.get("language_probability"),
+                },
+            }
+        )
+
+    with open(out_json, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=4, ensure_ascii=False)
 
-    print(f"Saved diarization to {OUT_JSON}")
+    print(f"Saved diarization+transcription to {out_json}")
     print(f"Estimated speakers: {len(set([d['speaker'] for d in out]))}")
-    print("Tip: tune CLUSTER_DISTANCE_THRESHOLD (0.25-0.45) for your meeting recordings.")
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    diarize_and_transcribe(AUDIO_PATH, OUT_JSON, lang=TRANSCRIBE_LANG)

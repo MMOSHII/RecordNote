@@ -1,5 +1,6 @@
 .env
 .venv
-.cmd_venv
+Data/
 output/
 models/
+__pycache__
