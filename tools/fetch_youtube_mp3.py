@@ -5,7 +5,6 @@ import os
 import ffmpeg
 
 
-
 def fetch_youtube(url:str, filetype:str, directory:str = "output"):
 
     """
