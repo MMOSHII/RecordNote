@@ -4,6 +4,7 @@ import json
 import shutil
 import traceback
 import datetime
+import ffmpeg
 from dotenv import load_dotenv
 from typing import Optional, Dict, Any, List, Literal
 
@@ -186,13 +187,48 @@ async def transcribe_audio(
         json_filename = f"{name_file}.json"
         txt_filename = f"{name_file}.txt"
 
+        # Validate the uploaded file has a recognised audio extension.
+        ALLOWED_AUDIO_EXTENSIONS = {
+            ".wav", ".mp3", ".mp4", ".m4a", ".ogg", ".flac",
+            ".aac", ".opus", ".webm", ".wma", ".aiff", ".aif",
+        }
+        orig_ext = os.path.splitext(file.filename)[1].lower()
+        if orig_ext not in ALLOWED_AUDIO_EXTENSIONS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported file type '{orig_ext}'. Allowed: {', '.join(sorted(ALLOWED_AUDIO_EXTENSIONS))}",
+            )
+
         audio_path = os.path.join(job_dir, audio_filename)
         out_json = os.path.join(job_dir, json_filename)
         out_txt = os.path.join(job_dir, txt_filename)
 
-        # Save uploaded audio
-        with open(audio_path, "wb") as buffer:
+        # Save uploaded audio to a temp file preserving its original extension,
+        # then convert to a standardised 16 kHz mono PCM WAV.
+        tmp_upload = os.path.join(job_dir, f"_upload{orig_ext}")
+        with open(tmp_upload, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
+
+        try:
+            # 16 kHz mono PCM is required by both Resemblyzer and faster-whisper.
+            (
+                ffmpeg
+                .input(tmp_upload)
+                .output(audio_path, ar=16000, ac=1, acodec="pcm_s16le")
+                .overwrite_output()
+                .run(quiet=True)
+            )
+        except ffmpeg.Error as exc:
+            print(f"ffmpeg conversion error: {exc.stderr.decode(errors='replace') if exc.stderr else exc}")
+            raise HTTPException(
+                status_code=422,
+                detail="Could not convert the uploaded file to WAV. Ensure it is a valid audio file.",
+            )
+        finally:
+            try:
+                os.remove(tmp_upload)
+            except OSError:
+                pass
 
         print(f"\nTranscribing {name_file} for user {user_id} in {folder_name}...")
         diarize_and_transcribe(audio_path, out_json, lang=transcribe_lang)

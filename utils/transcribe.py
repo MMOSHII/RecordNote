@@ -3,7 +3,6 @@ from huggingface_hub import snapshot_download
 
 import os
 import numpy as np
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -56,23 +55,6 @@ def ensure_model() -> None:
         print("Model downloaded successfully.")
 
 
-# ──────────────────────────────────────────────
-# Helpers
-# ──────────────────────────────────────────────
-
-def _write_temp_wav(wav: np.ndarray, sr: int) -> str:
-    """
-    faster-whisper accepts a file path. We write a temp WAV for each diarized segment.
-    """
-    # Lazy import so transcribe.py can still be imported without soundfile at import-time
-    import soundfile as sf
-
-    fd, path = tempfile.mkstemp(suffix=".wav", prefix="seg_")
-    os.close(fd)
-    sf.write(path, wav.astype(np.float32), sr)
-    return path
-
-
 def transcribe_audio_to_text(file_path: str, lang: str = "id") -> str:
     """
     Backwards-compatible: transcribe a whole file and return timestamped text lines.
@@ -111,42 +93,40 @@ def transcribe_wav_segment(
     Transcribe an in-memory audio segment, returning:
       - whisper_segments: list of {start, end, text} (times are relative to this segment)
       - info: dict {language, language_probability, duration} (best-effort)
+
+    faster-whisper accepts a float32 numpy array at 16 kHz directly,
+    eliminating the per-segment temp-file write/read round-trip.
     """
     model = get_model()
 
-    tmp_path = _write_temp_wav(wav, sr)
-    try:
-        segments, info = model.transcribe(
-            tmp_path,
-            language=lang,
-            beam_size=1,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=500),
-            condition_on_previous_text=False,
-            initial_prompt=prompt,
+    audio = wav.astype(np.float32)
+
+    segments, info = model.transcribe(
+        audio,
+        language=lang,
+        beam_size=1,
+        vad_filter=True,
+        vad_parameters=dict(min_silence_duration_ms=500),
+        condition_on_previous_text=False,
+        initial_prompt=prompt,
+    )
+
+    out: List[Dict[str, Any]] = []
+    for seg in segments:
+        out.append(
+            {
+                "start": float(seg.start),
+                "end": float(seg.end),
+                "text": seg.text.strip(),
+            }
         )
 
-        out: List[Dict[str, Any]] = []
-        for seg in segments:
-            out.append(
-                {
-                    "start": float(seg.start),
-                    "end": float(seg.end),
-                    "text": seg.text.strip(),
-                }
-            )
-
-        info_dict = {
-            "language": getattr(info, "language", None),
-            "language_probability": float(getattr(info, "language_probability", 0.0)),
-            "duration": float(getattr(info, "duration", 0.0)),
-        }
-        return out, info_dict
-    finally:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
+    info_dict = {
+        "language": getattr(info, "language", None),
+        "language_probability": float(getattr(info, "language_probability", 0.0)),
+        "duration": float(getattr(info, "duration", 0.0)),
+    }
+    return out, info_dict
 
 
 if __name__ == "__main__":
