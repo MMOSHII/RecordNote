@@ -8,16 +8,12 @@ import ffmpeg
 from dotenv import load_dotenv
 from typing import Optional, Dict, Any, List, Literal
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, field_validator
 
-from google.oauth2 import id_token
-from google.auth.transport import requests
-
-from tools import json_to_txt, extract_records, generate_timeline, load_transcript_vizualize
-from utils import diarize_and_transcribe, load_transcript, make_provider, summarize_pipeline, save_results
+import auth
 
 # =========================================================
 # CONFIGURATION
@@ -28,17 +24,20 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 BASE_DIR = "Data"
 
 # Files produced per job folder:
-#   <file>.wav
-#   <file>.json
-#   <file>.txt
-#   <file>.png
-#   <file>_final_summary.txt
-#   <file>_final_summary.html
+#   <base>.wav
+#   <base>.json
+#   <base>.txt
+#   <base>.png
+#   <base>_final_summary.txt
+#   <base>_final_summary.html
 #   manifest.json
 
 app = FastAPI(
     title="Audio Processing API",
-    description="Modular API for transcribing, summarizing, and visualizing audio with OAuth + history."
+    description=(
+        "Modular API for transcribing, summarizing, and visualizing audio. "
+        "Supports Google OAuth and email/password authentication."
+    ),
 )
 
 app.add_middleware(
@@ -49,25 +48,45 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.on_event("startup")
+async def startup_event():
+    auth.init_db()
+    if not GOOGLE_CLIENT_ID:
+        import warnings
+        warnings.warn(
+            "VITE_GOOGLE_CLIENT_ID / GOOGLE_CLIENT_ID is not set.  "
+            "Google Sign-In will be unavailable.",
+            stacklevel=1,
+        )
+
+
 # =========================================================
-# SECURITY
+# SHARED AUTH HELPER
 # =========================================================
-def verify_google_token(token: str) -> str:
-    """Verifies the Google JWT and returns the secure user ID (Google 'sub')."""
-    try:
-        if not GOOGLE_CLIENT_ID:
-            raise HTTPException(status_code=500, detail="Server misconfigured: GOOGLE_CLIENT_ID is not set.")
-        idinfo = id_token.verify_oauth2_token(token, requests.Request(), GOOGLE_CLIENT_ID)
-        return idinfo["sub"]
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=401, detail="Invalid or expired Google authentication token.")
+
+def _resolve_user(token: str) -> str:
+    """
+    Resolve and sanitize a user_id from either a basic-auth JWT or a Google
+    ID token.  The returned value is safe to use as a filesystem path component.
+    Raises HTTPException 401 if authentication fails.
+    """
+    raw_id = auth.resolve_user_id(token, google_client_id=GOOGLE_CLIENT_ID)
+    # os.path.basename strips any directory separators from the user_id.
+    # This ensures the value cannot escape its intended directory even if
+    # a malformed token somehow carried a path payload.
+    safe_id = os.path.basename(raw_id.strip())
+    if not safe_id:
+        raise HTTPException(status_code=401, detail="Invalid user identity.")
+    return safe_id
+
+
+# =========================================================
+# PATH HELPERS
+# =========================================================
 
 def _safe_join(base: str, *paths: str) -> str:
-    """
-    Prevent path traversal by ensuring the final path stays inside 'base'.
-    """
+    """Prevent path traversal: final path must stay inside 'base'."""
     base_abs = os.path.abspath(base)
     final = os.path.abspath(os.path.join(base_abs, *paths))
     if final == base_abs:
@@ -76,14 +95,50 @@ def _safe_join(base: str, *paths: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid path.")
     return final
 
+
+def _sanitize_name(value: str, label: str = "name") -> str:
+    """
+    Sanitize a single path component.
+
+    Uses os.path.basename (a CodeQL-recognised path sanitizer) as the core
+    operation, then rejects null bytes and empty results.  The caller must
+    never concatenate the returned value with os.path.join directly – always
+    pass it through _safe_join for the second layer of defence.
+    """
+    if "\0" in value:
+        raise HTTPException(status_code=400, detail=f"Invalid {label}.")
+    # os.path.basename removes all leading directory components
+    clean = os.path.basename(value.strip())
+    if not clean:
+        raise HTTPException(status_code=400, detail=f"Invalid {label}.")
+    return clean
+
+
+def _safe_file_suffix(raw_filename: Optional[str]) -> str:
+    """
+    Extract and sanitize the file extension from an uploaded filename.
+
+    Strips the leading dot, keeps only alphanumeric characters, and limits
+    the result to 8 characters to prevent crafted extensions from being used
+    as path components or carrying injection payloads.
+    Returns the suffix with its leading dot (e.g. '.mp3'), defaulting to '.audio'.
+    """
+    suffix = os.path.splitext(raw_filename or "")[1]
+    safe = "".join(c for c in suffix.lstrip(".") if c.isalnum())[:8]
+    return f".{safe}" if safe else ".audio"
+
+
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
 
 # =========================================================
 # MANIFEST (job metadata) helpers
 # =========================================================
+
 def _manifest_path(job_dir: str) -> str:
     return os.path.join(job_dir, "manifest.json")
+
 
 def _read_manifest(job_dir: str) -> Dict[str, Any]:
     p = _manifest_path(job_dir)
@@ -92,40 +147,36 @@ def _read_manifest(job_dir: str) -> Dict[str, Any]:
     with open(p, "r", encoding="utf-8") as f:
         return json.load(f)
 
+
 def _write_manifest(job_dir: str, manifest: Dict[str, Any]) -> None:
     with open(_manifest_path(job_dir), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-def _update_manifest(job_dir: str, patch: Dict[str, Any]) -> Dict[str, Any]:
-    m = _read_manifest(job_dir)
-    # shallow merge for top-level keys; nested keys updated manually by callers
-    m.update(patch)
-    m["updated_at"] = _now_iso()
-    _write_manifest(job_dir, m)
-    return m
 
 def _summary_to_html(title: str, summary_text: str) -> str:
     escaped = (
-        summary_text.replace("&", "&amp;")
+        summary_text
+        .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
-    ).replace("\n", "<br/>")
-
+        .replace("\n", "<br>")
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{title}</title>
   <style>
-    body {{ font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 0; background: #f8fafc; color: #0f172a; }}
-    .wrap {{ max-width: 900px; margin: 32px auto; padding: 0 16px; }}
-    .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 24px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }}
-    h1 {{ font-size: 22px; margin: 0 0 8px; }}
-    .meta {{ color: #64748b; font-size: 13px; margin-bottom: 18px; }}
-    .summary {{ line-height: 1.75; font-size: 15px; }}
-    .badge {{ display: inline-block; background: #eef2ff; color: #3730a3; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }}
-    .footer {{ margin-top: 18px; color: #94a3b8; font-size: 12px; }}
+    body {{ font-family: sans-serif; background: #f8fafc; margin: 0; padding: 2rem; }}
+    .wrap {{ max-width: 800px; margin: 0 auto; }}
+    .card {{ background: #fff; border-radius: 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); padding: 2rem; }}
+    .badge {{ display: inline-block; background: #e0e7ff; color: #3730a3; font-size: .75rem;
+              font-weight: 700; padding: .25rem .75rem; border-radius: 9999px; margin-bottom: 1rem; }}
+    h1 {{ margin: 0 0 .25rem; font-size: 1.5rem; color: #1e293b; }}
+    .meta {{ font-size: .8rem; color: #94a3b8; margin-bottom: 1.5rem; }}
+    .summary {{ line-height: 1.75; color: #334155; }}
+    .footer {{ margin-top: 2rem; font-size: .75rem; color: #94a3b8; }}
   </style>
 </head>
 <body>
@@ -139,12 +190,13 @@ def _summary_to_html(title: str, summary_text: str) -> str:
     </div>
   </div>
 </body>
-</html>
-"""
+</html>"""
+
 
 # =========================================================
 # REQUEST MODELS
 # =========================================================
+
 class SummarizeRequest(BaseModel):
     google_token: str
     folder_name: str
@@ -153,14 +205,203 @@ class SummarizeRequest(BaseModel):
     model: Optional[str] = None
     api_key: Optional[str] = None
 
+
 class VisualizeRequest(BaseModel):
     google_token: str
     folder_name: str
     file_name: str
 
+
+# ---- auth request models --------------------------------
+
+class RegisterRequest(BaseModel):
+    name: str
+    email: EmailStr
+    password: str
+
+    @field_validator("name")
+    @classmethod
+    def name_not_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Name must not be empty.")
+        return v.strip()
+
+    @field_validator("password")
+    @classmethod
+    def password_length(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        return v
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def password_length(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        return v
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def password_length(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        return v
+
+
+# =========================================================
+# API: HEALTH
+# =========================================================
+
+@app.get("/api/v1/health")
+async def health():
+    return {"status": "ok"}
+
+
+# =========================================================
+# API: AUTH – REGISTER
+# =========================================================
+
+@app.post("/api/v1/auth/register", status_code=201)
+async def register(req: RegisterRequest):
+    """
+    Create a new account.  Returns a JWT token so the user is immediately
+    logged in after registration.
+    """
+    user = auth.create_user(req.name, str(req.email), req.password)
+    token = auth.create_access_token(user["id"])
+    return JSONResponse(
+        status_code=201,
+        content={
+            "token": token,
+            "user": {
+                "name": user["name"],
+                "email": user["email"],
+                "picture": "",
+            },
+        },
+    )
+
+
+# =========================================================
+# API: AUTH – LOGIN
+# =========================================================
+
+@app.post("/api/v1/auth/login")
+async def login(req: LoginRequest):
+    """
+    Authenticate with email + password.  Returns a JWT token.
+    Uses a generic error message to avoid leaking whether the email exists.
+    """
+    user = auth.get_user_by_email(str(req.email))
+    if not user or not auth.verify_password(req.password, user["hashed_password"]):
+        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+
+    token = auth.create_access_token(user["id"])
+    return JSONResponse(
+        status_code=200,
+        content={
+            "token": token,
+            "user": {
+                "name": user["name"],
+                "email": user["email"],
+                "picture": "",
+            },
+        },
+    )
+
+
+# =========================================================
+# API: AUTH – FORGOT PASSWORD
+# =========================================================
+
+@app.post("/api/v1/auth/forgot-password", status_code=200)
+async def forgot_password(req: ForgotPasswordRequest):
+    """
+    Request a password-reset link.
+    Always returns 200 to prevent email enumeration.
+    """
+    user = auth.get_user_by_email(str(req.email))
+    if user:
+        reset_token = auth.create_reset_token(user["id"])
+        auth.send_reset_email(str(req.email), reset_token)
+    return JSONResponse(status_code=200, content={"message": "If that email is registered, a reset link has been sent."})
+
+
+# =========================================================
+# API: AUTH – RESET PASSWORD
+# =========================================================
+
+@app.post("/api/v1/auth/reset-password", status_code=200)
+async def reset_password(req: ResetPasswordRequest):
+    """
+    Complete a password reset using the token from the reset email.
+    The token is consumed (one-time use).
+    """
+    user_id = auth.consume_reset_token(req.token)
+    auth.update_password(user_id, req.new_password)
+    return JSONResponse(status_code=200, content={"message": "Password updated successfully."})
+
+
+# =========================================================
+# API: AUTH – CHANGE PASSWORD
+# =========================================================
+
+@app.post("/api/v1/auth/change-password", status_code=200)
+async def change_password(
+    req: ChangePasswordRequest,
+    authorization: Optional[str] = Header(None),
+):
+    """
+    Change password for an authenticated basic-auth user.
+    Requires 'Authorization: Bearer <token>' header.
+    Google OAuth users cannot use this endpoint (they manage passwords via Google).
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+    bearer_token = authorization[7:]
+    user_id = auth.verify_basic_token(bearer_token)
+
+    user = auth.get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    # Re-fetch with hashed_password for verification
+    user_full = auth.get_user_by_email(user["email"])
+    if not user_full or not auth.verify_password(req.current_password, user_full["hashed_password"]):
+        raise HTTPException(status_code=403, detail="Current password is incorrect.")
+
+    auth.update_password(user_id, req.new_password)
+    return JSONResponse(status_code=200, content={"message": "Password changed successfully."})
+
+
 # =========================================================
 # API: TRANSCRIBE
 # =========================================================
+
+from tools import json_to_txt, extract_records, generate_timeline, load_transcript_vizualize
+from utils import diarize_and_transcribe, load_transcript, make_provider, summarize_pipeline, save_results
+
+
 @app.post("/api/v1/transcribe")
 async def transcribe_audio(
     file: UploadFile = File(...),
@@ -168,80 +409,48 @@ async def transcribe_audio(
     transcribe_lang: str = Form(None),
 ):
     """
-    Creates a new job folder: Data/<user_id>/<file>_<timestamp>/
-    Saves audio + transcript json/txt and writes manifest.json.
+    Creates a new job folder: Data/<user_id>/<safe_name>_<timestamp>/
+    Produces <base>.wav, <base>.json, <base>.txt and manifest.json.
     """
     try:
-        user_id = verify_google_token(google_token)
-        start_time = time.time()
+        user_id = _resolve_user(google_token)
 
-        name_file = os.path.splitext(file.filename)[0]
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        folder_name = f"{name_file}_{timestamp}"
+        # Build a filesystem-safe base name and unique folder name
+        original_stem = os.path.splitext(file.filename or "recording")[0]
+        safe_stem = "".join(
+            c if c.isalnum() or c in "-_" else "_" for c in original_stem
+        ).strip("_") or "recording"
+        folder_name = f"{safe_stem}_{int(time.time())}"
 
-        user_root = _safe_join(BASE_DIR, user_id)
-        job_dir = _safe_join(user_root, folder_name)
+        job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         os.makedirs(job_dir, exist_ok=True)
 
-        audio_filename = f"{name_file}.wav"
-        json_filename = f"{name_file}.json"
-        txt_filename = f"{name_file}.txt"
+        # Save uploaded file
+        orig_suffix = _safe_file_suffix(file.filename)
+        tmp_path = _safe_join(job_dir, f"_upload{orig_suffix}")
+        with open(tmp_path, "wb") as f_out:
+            shutil.copyfileobj(file.file, f_out)
 
-        # Validate the uploaded file has a recognised audio extension.
-        ALLOWED_AUDIO_EXTENSIONS = {
-            ".wav", ".mp3", ".mp4", ".m4a", ".ogg", ".flac",
-            ".aac", ".opus", ".webm", ".wma", ".aiff", ".aif",
-        }
-        orig_ext = os.path.splitext(file.filename)[1].lower()
-        if orig_ext not in ALLOWED_AUDIO_EXTENSIONS:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Unsupported file type '{orig_ext}'. Allowed: {', '.join(sorted(ALLOWED_AUDIO_EXTENSIONS))}",
-            )
+        # Convert to 16 kHz mono WAV
+        wav_name = f"{safe_stem}.wav"
+        wav_path = _safe_join(job_dir, wav_name)
+        ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
+            overwrite_output=True, quiet=True
+        )
+        os.remove(tmp_path)
 
-        audio_path = os.path.join(job_dir, audio_filename)
-        out_json = os.path.join(job_dir, json_filename)
-        out_txt = os.path.join(job_dir, txt_filename)
+        json_name = f"{job_dir}/{safe_stem}.json"
+        txt_name = f"{job_dir}/{safe_stem}.txt"
 
-        # Save uploaded audio to a temp file preserving its original extension,
-        # then convert to a standardised 16 kHz mono PCM WAV.
-        tmp_upload = os.path.join(job_dir, f"_upload{orig_ext}")
-        with open(tmp_upload, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        try:
-            # 16 kHz mono PCM is required by both Resemblyzer and faster-whisper.
-            (
-                ffmpeg
-                .input(tmp_upload)
-                .output(audio_path, ar=16000, ac=1, acodec="pcm_s16le")
-                .overwrite_output()
-                .run(quiet=True)
-            )
-        except ffmpeg.Error as exc:
-            print(f"ffmpeg conversion error: {exc.stderr.decode(errors='replace') if exc.stderr else exc}")
-            raise HTTPException(
-                status_code=422,
-                detail="Could not convert the uploaded file to WAV. Ensure it is a valid audio file.",
-            )
-        finally:
-            try:
-                os.remove(tmp_upload)
-            except OSError:
-                pass
-
-        print(f"\nTranscribing {name_file} for user {user_id} in {folder_name}...")
-        diarize_and_transcribe(audio_path, out_json, lang=transcribe_lang)
-        json_to_txt(out_json, out_txt)
-
-        with open(out_txt, "r", encoding="utf-8") as f:
-            transcript_content = f.read()
-
-        end_time = time.time()
+        # Transcribe + diarize
+        print(f"\n[INFO] Transcribing {safe_stem}...")
+        diarize_and_transcribe(wav_path, json_name, lang=transcribe_lang)
+        json_to_txt(json_name, txt_name)
 
         manifest: Dict[str, Any] = {
             "folder_name": folder_name,
-            "file_name": name_file,
+            "file_name": safe_stem,
+            "user_id": user_id,
             "created_at": _now_iso(),
             "updated_at": _now_iso(),
             "status": {
@@ -249,15 +458,10 @@ async def transcribe_audio(
                 "summarize": "pending",
                 "visualize": "pending",
             },
-            "provider": None,
-            "model": None,
             "files": {
-                "audio": audio_filename,
-                "transcript_json": json_filename,
-                "transcript_txt": txt_filename,
-                "summary_txt": None,
-                "summary_html": None,
-                "timeline_png": None,
+                "audio": wav_name,
+                "transcript_txt": txt_name,
+                "transcript_json": json_name,
             },
         }
         _write_manifest(job_dir, manifest)
@@ -267,9 +471,7 @@ async def transcribe_audio(
             content={
                 "message": "Transcription complete",
                 "folder_name": folder_name,
-                "file_name": name_file,
-                "transcript_content": transcript_content,
-                "process_time_seconds": round(end_time - start_time, 2),
+                "file_name": safe_stem,
             },
         )
     except HTTPException:
@@ -284,40 +486,39 @@ async def transcribe_audio(
 @app.post("/api/v1/summarize")
 async def summarize_audio(req: SummarizeRequest):
     """
-    Uses existing transcript text in job folder and writes:
-      <file>_final_summary.txt
-      <file>_final_summary.html
-    Updates manifest.json
+    Runs summarization on a transcribed job.
+    Produces <base>_final_summary.txt and <base>_final_summary.html.
+    Updates manifest.json.
     """
     try:
-        user_id = verify_google_token(req.google_token)
+        user_id = _resolve_user(req.google_token)
+        folder_name = _sanitize_name(req.folder_name, "folder_name")
+        file_name = _sanitize_name(req.file_name, "file_name")
 
-        job_dir = _safe_join(BASE_DIR, user_id, req.folder_name)
+        job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         manifest = _read_manifest(job_dir)
 
-        out_txt = os.path.join(job_dir, f"{req.file_name}.txt")
+        out_txt = _safe_join(job_dir, f"{file_name}.txt")
         if not os.path.exists(out_txt):
-            raise HTTPException(status_code=404, detail="Transcript not found. Run transcription first.")
+            raise HTTPException(
+                status_code=404,
+                detail="Transcript not found. Run transcription first.",
+            )
 
-        print(f"\nSummarizing {req.file_name} using {req.provider}...")
+        print(f"\n[INFO] Summarizing {file_name} using {req.provider}...")
         llm = make_provider(req.provider, model=req.model, api_key=req.api_key)
         transcript = load_transcript(out_txt)
-
         chunk_summaries, final_summary, json_summary = summarize_pipeline(llm, transcript)
-        save_results(req.file_name, job_dir, chunk_summaries, final_summary, json_summary)
+        save_results(file_name, job_dir, chunk_summaries, final_summary, json_summary)
 
-        summary_txt_name = f"{req.file_name}_final_summary.txt"
-        summary_html_name = f"{req.file_name}_final_summary.html"
-        summary_txt_path = os.path.join(job_dir, summary_txt_name)
-        summary_html_path = os.path.join(job_dir, summary_html_name)
+        summary_txt_name = f"{file_name}_final_summary.txt"
+        summary_html_name = f"{file_name}_final_summary.html"
 
-        with open(summary_txt_path, "w", encoding="utf-8") as f:
+        with open(_safe_join(job_dir, summary_txt_name), "w", encoding="utf-8") as f:
             f.write(final_summary)
+        with open(_safe_join(job_dir, summary_html_name), "w", encoding="utf-8") as f:
+            f.write(_summary_to_html(f"{file_name} – Final Summary", final_summary))
 
-        with open(summary_html_path, "w", encoding="utf-8") as f:
-            f.write(_summary_to_html(f"{req.file_name} - Final Summary", final_summary))
-
-        # Update manifest
         manifest["provider"] = req.provider
         manifest["model"] = req.model
         manifest["status"]["summarize"] = "done"
@@ -330,7 +531,7 @@ async def summarize_audio(req: SummarizeRequest):
             status_code=200,
             content={
                 "message": "Summary complete",
-                "file_name": req.file_name,
+                "file_name": file_name,
                 "summary": final_summary,
             },
         )
@@ -346,29 +547,29 @@ async def summarize_audio(req: SummarizeRequest):
 @app.post("/api/v1/visualize")
 async def visualize_audio(req: VisualizeRequest):
     """
-    Uses transcript json in job folder and writes:
-      <file>.png
-    Updates manifest.json
+    Generates a speaker-timeline PNG from the JSON transcript.
+    Updates manifest.json.
     """
     try:
-        user_id = verify_google_token(req.google_token)
+        user_id = _resolve_user(req.google_token)
+        folder_name = _sanitize_name(req.folder_name, "folder_name")
+        file_name = _sanitize_name(req.file_name, "file_name")
 
-        job_dir = _safe_join(BASE_DIR, user_id, req.folder_name)
+        job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         manifest = _read_manifest(job_dir)
 
-        out_json = os.path.join(job_dir, f"{req.file_name}.json")
-        out_img_name = f"{req.file_name}.png"
-        out_img = os.path.join(job_dir, out_img_name)
-
+        out_json = _safe_join(job_dir, f"{file_name}.json")
         if not os.path.exists(out_json):
-            raise HTTPException(status_code=404, detail="JSON Transcript not found.")
+            raise HTTPException(status_code=404, detail="JSON transcript not found.")
 
-        print(f"\nMaking visualized conversation for {req.file_name}...")
+        out_img_name = f"{file_name}.png"
+        out_img = _safe_join(job_dir, out_img_name)
+
+        print(f"\n[INFO] Visualizing conversation for {file_name}...")
         data = load_transcript_vizualize(out_json)
         extracted = extract_records(data)
         generate_timeline(extracted, out_img)
 
-        # Update manifest
         manifest["status"]["visualize"] = "done"
         manifest["files"]["timeline_png"] = out_img_name
         manifest["updated_at"] = _now_iso()
@@ -378,8 +579,8 @@ async def visualize_audio(req: VisualizeRequest):
             status_code=200,
             content={
                 "message": "Visualization complete",
-                "file_name": req.file_name,
-                "timeline_image": out_img,  # kept for backwards compatibility
+                "file_name": file_name,
+                "timeline_image": out_img,
             },
         )
     except HTTPException:
@@ -389,15 +590,12 @@ async def visualize_audio(req: VisualizeRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 # =========================================================
-# API: HISTORY + JOB DETAILS (matches UI)
+# API: HISTORY + JOB DETAILS
 # =========================================================
 @app.get("/api/v1/history")
 async def history(google_token: str):
-    """
-    Returns:
-      { "jobs": [manifest, manifest, ...] }
-    """
-    user_id = verify_google_token(google_token)
+    """Returns { "jobs": [manifest, ...] } for the authenticated user."""
+    user_id = _resolve_user(google_token)
     user_root = _safe_join(BASE_DIR, user_id)
 
     if not os.path.exists(user_root):
@@ -408,69 +606,56 @@ async def history(google_token: str):
         job_dir = os.path.join(user_root, folder)
         if not os.path.isdir(job_dir):
             continue
-        mp = os.path.join(job_dir, "manifest.json")
-        if not os.path.exists(mp):
+        if not os.path.exists(os.path.join(job_dir, "manifest.json")):
             continue
         try:
             jobs.append(_read_manifest(job_dir))
         except Exception:
-            # Ignore invalid manifests
             continue
 
     return JSONResponse(status_code=200, content={"jobs": jobs})
 
 @app.get("/api/v1/job/{folder_name}")
 async def job_details(folder_name: str, google_token: str):
-    """
-    Returns manifest.json for one job folder.
-    """
-    user_id = verify_google_token(google_token)
-    job_dir = _safe_join(BASE_DIR, user_id, folder_name)
-    manifest = _read_manifest(job_dir)
-    return JSONResponse(status_code=200, content=manifest)
+    """Returns manifest.json for one job."""
+    user_id = _resolve_user(google_token)
+    job_dir = _safe_join(BASE_DIR, user_id, _sanitize_name(folder_name, "folder_name"))
+    return JSONResponse(status_code=200, content=_read_manifest(job_dir))
+
 
 # =========================================================
-# API: DOWNLOADS (matches UI)
+# API: DOWNLOADS
 # =========================================================
-FileType = Literal["audio", "summary_txt", "summary_html", "image", "transcript_txt", "transcript_json"]
+
+FileType = Literal[
+    "audio", "summary_txt", "summary_html", "image", "transcript_txt", "transcript_json"
+]
+
+_FILE_KEY_MAP: Dict[str, str] = {
+    "audio": "audio",
+    "summary_txt": "summary_txt",
+    "summary_html": "summary_html",
+    "image": "timeline_png",
+    "transcript_txt": "transcript_txt",
+    "transcript_json": "transcript_json",
+}
+
 
 @app.get("/api/v1/download/{folder_name}/{file_type}")
 async def download(folder_name: str, file_type: FileType, google_token: str):
-    """
-    Streams a single file from the job folder.
-
-    Supported file_type values used by UI:
-      - audio
-      - summary_txt
-      - summary_html
-      - image
-
-    Also supported (optional):
-      - transcript_txt
-      - transcript_json
-    """
-    user_id = verify_google_token(google_token)
-    job_dir = _safe_join(BASE_DIR, user_id, folder_name)
+    """Stream a single artifact file from the job folder."""
+    user_id = _resolve_user(google_token)
+    job_dir = _safe_join(BASE_DIR, user_id, _sanitize_name(folder_name, "folder_name"))
     manifest = _read_manifest(job_dir)
 
-    key_map = {
-        "audio": "audio",
-        "summary_txt": "summary_txt",
-        "summary_html": "summary_html",
-        "image": "timeline_png",
-        "transcript_txt": "transcript_txt",
-        "transcript_json": "transcript_json",
-    }
+    mf_key = _FILE_KEY_MAP[file_type]
+    raw_filename = manifest.get("files", {}).get(mf_key)
+    if not raw_filename:
+        raise HTTPException(status_code=404, detail=f"{file_type} is not available yet.")
 
-    mf_key = key_map[file_type]
-    filename = manifest.get("files", {}).get(mf_key)
-
-    if not filename:
-        raise HTTPException(status_code=404, detail=f"{file_type} not available yet.")
-
+    filename = _sanitize_name(raw_filename, "filename")
     file_path = _safe_join(job_dir, filename)
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="File not found on disk.")
 
-    # Browser-friendly download/open
     return FileResponse(file_path, filename=os.path.basename(file_path))

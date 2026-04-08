@@ -11,8 +11,11 @@ numpy==2.2.6
 ollama==0.6.1
 openai==2.30.0
 pandas==2.3.3
+passlib[bcrypt]>=1.7.4
 pillow==12.2.0
 pydantic==2.12.5
+pydantic[email]
+PyJWT>=2.8.0
 python-dotenv==1.2.2
 python-multipart==0.0.24
 Resemblyzer==0.1.4

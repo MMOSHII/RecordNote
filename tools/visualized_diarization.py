@@ -45,14 +45,14 @@ def generate_timeline(df, output_path, speaker_names=None):
     speakers = sorted(df['speaker'].unique())
     num_speakers = len(speakers)
 
-    # Create a vertical timeline plot that scales with the length of the audio
-    fig, ax = plt.subplots(figsize=(12, max(10, max_time * 0.4)))
+    # 1. Flip figure dimensions: Stretch X for time, Y is based on number of speakers
+    fig, ax = plt.subplots(figsize=(max(15, max_time * 0.8), max(5, num_speakers * 2.0)))
 
     colors = {0: '#e6f2ff', 1: '#fff0e6', 2: '#e6ffe6'}
     edge_colors = {0: '#1f77b4', 1: '#ff7f0e', 2: '#2ca02c'}
 
-    # Draw a central time line on the left side
-    ax.vlines(x=-0.5, ymin=0, ymax=max_time, color='black', linewidth=2, zorder=1)
+    # Draw a top horizontal time line
+    ax.hlines(y=-0.8, xmin=0, xmax=max_time, color='black', linewidth=2, zorder=1)
 
     # Plot each transcript segment as a box aligned to its exact time
     for _, row in df.iterrows():
@@ -61,52 +61,63 @@ def generate_timeline(df, output_path, speaker_names=None):
         end = row['end']
         text = row['text']
         
-        # Calculate box position
-        x_pos = speaker
-        y_pos = start
-        width = 0.8
-        height = max(end - start, 1.5)  # Enforce minimum height for short texts to fit
+        # Calculate box position (X is time, Y is speaker lane)
+        x_pos = start
+        y_pos = speaker
+        height = 0.7  # Fixed lane height so boxes don't overlap into other lanes
+        
+        # 2. Text Wrapping Logic for Horizontal Layout
+        # We calculate wrap width based on text length to force text into max ~3 lines
+        ideal_wrap_width = max(15, len(text) // 3 + 1)
+        wrapped_lines = textwrap.wrap(text, width=ideal_wrap_width)
+        wrapped_text = "\n".join(wrapped_lines)
+        
+        # Estimate width needed for the text (0.15 acts as a data coordinate multiplier)
+        longest_line_len = max([len(line) for line in wrapped_lines]) if wrapped_lines else 0
+        estimated_text_width = longest_line_len * 0.15
+        
+        # Use the maximum of: actual duration, required text width, or a hard minimum
+        width = max(end - start, estimated_text_width, 1.5)
         
         # Draw the rectangle
         rect = patches.Rectangle(
-            (x_pos - width/2, y_pos), width, height,
+            (x_pos, y_pos - height/2), width, height,
             linewidth=1.5, edgecolor=edge_colors.get(speaker, 'gray'),
             facecolor=colors.get(speaker, 'lightgray'), zorder=2
         )
         ax.add_patch(rect)
         
-        # Add text inside the box
-        wrapped_text = "\n".join(textwrap.wrap(text, width=35))
+        # Add text centered in the newly sized box
         ax.text(
-            x_pos, y_pos + height/2, wrapped_text,
+            x_pos + width/2, y_pos, wrapped_text,
             ha='center', va='center', fontsize=9, zorder=3,
-            color='black', wrap=True
+            color='black'
         )
         
-        # Add time ticks on the central line
-        ax.hlines(y=start, xmin=-0.55, xmax=-0.45, color='black', zorder=2)
-        ax.text(-0.6, start, f'{start:.1f}s', ha='right', va='center', fontsize=8)
+        # Add time ticks on the top horizontal line
+        ax.vlines(x=start, ymin=-0.85, ymax=-0.75, color='black', zorder=2)
+        ax.text(start, -0.9, f'{start:.1f}s', ha='center', va='bottom', fontsize=8)
 
     # Formatting the plot
-    ax.set_ylim(max_time + 2, -2) # Invert Y axis so time 0 is at the top
-    ax.set_xlim(-1.5, num_speakers)
+    ax.set_xlim(-1, max_time + 2)
+    # Invert Y axis so Speaker 0 is at the top
+    ax.set_ylim(num_speakers - 0.5, -1.5) 
 
-    # Set X ticks to be speaker columns
-    ax.set_xticks(speakers)
-    
-    # Safe speaker label generation in case of unexpected speaker IDs
-    xticklabels = [f'Speaker {speaker_names[s]}' if s < len(speaker_names) else f'Speaker {s}' for s in speakers]
-    ax.set_xticklabels(xticklabels, fontsize=12, fontweight='bold')
-    ax.xaxis.tick_top() # Put speaker labels on top
+    # Set Y ticks to be speaker rows
+    ax.set_yticks(speakers)
+    yticklabels = [f'Speaker {speaker_names[s]}' if s < len(speaker_names) else f'Speaker {s}' for s in speakers]
+    ax.set_yticklabels(yticklabels, fontsize=12, fontweight='bold')
 
-    ax.set_ylabel('Time (seconds)', fontsize=12)
-    ax.set_title('Transcript Timeline', fontsize=16, pad=30)
+    ax.set_xlabel('Time (seconds)', fontsize=12)
+    ax.set_title('Horizontal Transcript Timeline', fontsize=16, pad=30)
 
     # Remove some spines for a cleaner look
     ax.spines['right'].set_visible(False)
     ax.spines['bottom'].set_visible(False)
     ax.spines['top'].set_visible(False)
-    ax.grid(axis='y', linestyle='--', alpha=0.3)
+    
+    # Change grid to X-axis to show vertical time guide lines
+    ax.grid(axis='x', linestyle='--', alpha=0.3) 
 
     plt.tight_layout()
     
@@ -114,7 +125,7 @@ def generate_timeline(df, output_path, speaker_names=None):
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
     plt.savefig(output_path, dpi=150)
-    print(f"Timeline successfully saved to: {output_path}")
+    print(f"Horizontal timeline successfully saved to: {output_path}")
 
 
 def main():
@@ -127,7 +138,7 @@ def main():
 
     # 1. Load Data
     try:
-        data = load_transcript(args.input)
+        data = load_transcript_vizualize(args.input)
     except FileNotFoundError:
         print(f"Error: The input file '{args.input}' was not found.")
         return
