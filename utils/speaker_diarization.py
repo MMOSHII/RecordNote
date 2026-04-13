@@ -31,10 +31,6 @@ from sklearn.cluster import AgglomerativeClustering
 # ==========================
 # CONFIG
 # ==========================
-
-AUDIO_PATH = "output/tester.wav"
-OUT_JSON = "output/tester.json"
-
 SAMPLE_RATE = 16000
 
 # Frame-level VAD (hangover-based)
@@ -332,4 +328,6 @@ def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str
 
 
 if __name__ == "__main__":
+    AUDIO_PATH = "output/tester.wav"
+    OUT_JSON = "output/tester.json"
     diarize_and_transcribe(AUDIO_PATH, OUT_JSON, lang=TRANSCRIBE_LANG)
