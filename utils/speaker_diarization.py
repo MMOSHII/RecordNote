@@ -47,12 +47,16 @@ SUBSEG_HOP_SEC = 0.75
 
 # Clustering
 MAX_SPEAKERS: Optional[int] = None
-CLUSTER_DISTANCE_THRESHOLD = 0.35
+# Raised from 0.35 → 0.45: a tighter threshold over-splits a single speaker
+# into multiple clusters, producing "ghost" speakers with duplicate content.
+CLUSTER_DISTANCE_THRESHOLD = 0.45
 
 # Smoothing/merging
 SMOOTH_WIN = 7
 MERGE_GAP_SEC = 0.30
-MIN_SEGMENT_LEN_SEC = 0.40
+# Raised from 0.40 → 1.0 s: Whisper is unreliable on very short chunks and
+# tends to hallucinate foreign tokens or repeat the previous speaker's words.
+MIN_SEGMENT_LEN_SEC = 1.0
 
 # Transcription language (set None to let whisper auto-detect)
 TRANSCRIBE_LANG: Optional[str] = None
@@ -293,7 +297,17 @@ def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str
         e_i = min(len(wav), int(e * sr))
         chunk = wav[s_i:e_i]
 
+        # Skip chunks that are too short for reliable transcription.
+        # Whisper hallucinates heavily on segments under ~1 second.
+        duration_sec = (e_i - s_i) / sr
+        if duration_sec < MIN_SEGMENT_LEN_SEC:
+            continue
+
         whisper_segs, info = transcribe_wav_segment(chunk, sr, lang=lang)
+
+        # Skip segments where Whisper produced no confident output.
+        if not whisper_segs:
+            continue
 
         # Convert whisper segment times to absolute timeline
         whisper_abs: List[Dict[str, Any]] = []
@@ -306,13 +320,18 @@ def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str
                 }
             )
 
+        combined_text = " ".join([w["text"] for w in whisper_abs]).strip()
+        # Drop the segment if the combined transcription is empty after joining.
+        if not combined_text:
+            continue
+
         out.append(
             {
                 "start": s,
                 "end": e,
                 "speaker": spk,
                 "whisper": whisper_abs,   # nested segments (B)
-                "text": " ".join([w["text"] for w in whisper_abs]).strip(),
+                "text": combined_text,
                 "meta": {
                     "language": info.get("language"),
                     "language_probability": info.get("language_probability"),

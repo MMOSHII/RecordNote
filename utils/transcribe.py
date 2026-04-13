@@ -104,11 +104,27 @@ def transcribe_wav_segment(
     segments, info = model.transcribe(
         audio,
         language=lang,
-        beam_size=1,
-        vad_filter=True,
-        vad_parameters=dict(min_silence_duration_ms=500),
+        beam_size=5,
+        # VAD is already applied externally before reaching this function.
+        # Enabling it again on short chunks confuses Whisper and causes hallucinations.
+        vad_filter=False,
         condition_on_previous_text=False,
         initial_prompt=prompt,
+        # ── Anti-hallucination guards ────────────────────────────────────────
+        # Suppress segments where Whisper is not confident there is real speech.
+        no_speech_threshold=0.6,
+        # Suppress blank / whitespace-only outputs.
+        suppress_blank=True,
+        # Reject outputs with a high compression ratio – a reliable signal that
+        # Whisper is looping / hallucinating repetitive tokens.  Whisper's own
+        # default is 2.4; 2.0 is slightly stricter to catch repetitive patterns
+        # earlier on short segments where hallucination risk is highest.
+        compression_ratio_threshold=2.0,
+        # Reject outputs where the average log-probability is too low.
+        log_prob_threshold=-0.7,
+        # Temperature schedule: start greedy, fall back to sampling if a
+        # hallucination-indicating heuristic triggers.
+        temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
     )
 
     out: List[Dict[str, Any]] = []
