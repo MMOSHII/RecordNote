@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # ──────────────────────────────────────────────
 
 # Use "base" for speed, "small" for better accuracy, "medium" if you have ≥16 GB RAM.
-MODEL_SIZE = "large-v3"
+MODEL_SIZE = "medium"
 MODEL_DIR = f"models/faster-whisper-{MODEL_SIZE}"
 REPO_ID = f"Systran/faster-whisper-{MODEL_SIZE}"
 

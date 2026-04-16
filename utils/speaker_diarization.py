@@ -47,16 +47,12 @@ SUBSEG_HOP_SEC = 0.75
 
 # Clustering
 MAX_SPEAKERS: Optional[int] = None
-# Raised from 0.35 → 0.45: a tighter threshold over-splits a single speaker
-# into multiple clusters, producing "ghost" speakers with duplicate content.
-CLUSTER_DISTANCE_THRESHOLD = 0.45
+CLUSTER_DISTANCE_THRESHOLD = 0.35
 
 # Smoothing/merging
 SMOOTH_WIN = 7
 MERGE_GAP_SEC = 0.30
-# Raised from 0.40 → 1.0 s: Whisper is unreliable on very short chunks and
-# tends to hallucinate foreign tokens or repeat the previous speaker's words.
-MIN_SEGMENT_LEN_SEC = 1.0
+MIN_SEGMENT_LEN_SEC = 0
 
 # Transcription language (set None to let whisper auto-detect)
 TRANSCRIBE_LANG: Optional[str] = None
@@ -330,7 +326,7 @@ def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str
                 "start": s,
                 "end": e,
                 "speaker": spk,
-                "whisper": whisper_abs,   # nested segments (B)
+                "whisper": whisper_abs,
                 "text": combined_text,
                 "meta": {
                     "language": info.get("language"),

@@ -1,8 +1,24 @@
+"""
+main.py - Audio Processing API
+
+Supports three authentication methods, all of which pass their token as the
+`google_token` parameter (body field or query param) that existing API
+endpoints already expect:
+
+  1. Google OAuth  - frontend stores a Google ID token
+  2. Email / password (basic)  - frontend stores a signed JWT issued here
+  3. Personal API token  - a static token pre-configured via the API_TOKENS
+                           environment variable; intended for personal /
+                           self-hosted usage without a full account
+"""
+
 import os
 import time
 import json
+import hmac
 import shutil
 import traceback
+import contextlib
 import datetime
 import ffmpeg
 from dotenv import load_dotenv
@@ -20,7 +36,7 @@ import auth
 # =========================================================
 load_dotenv()
 
-GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
+GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID")
 BASE_DIR = "Data"
 
 # Files produced per job folder:
@@ -32,12 +48,59 @@ BASE_DIR = "Data"
 #   <base>_final_summary.html
 #   manifest.json
 
+def _parse_api_tokens(env_val: Optional[str]) -> Dict[str, str]:
+    """
+    Parse the API_TOKENS environment variable into a {token: user_id} mapping.
+    """
+    if not env_val:
+        return {}
+    result: Dict[str, str] = {}
+    for entry in env_val.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        if ":" in entry:
+            token_part, _, uid_part = entry.partition(":")
+            token_part = token_part.strip()
+            uid_part = uid_part.strip()
+        else:
+            token_part = entry
+            uid_part = ""
+        if token_part:
+            result[token_part] = uid_part or "api_user"
+    return result
+
+_API_TOKEN_MAP: Dict[str, str] = _parse_api_tokens(os.getenv("API_TOKENS"))
+
+# =========================================================
+# APPLICATION
+# =========================================================
+@contextlib.asynccontextmanager
+async def _lifespan(application: FastAPI):
+    """Startup and shutdown logic using the modern lifespan API."""
+    import warnings
+
+    auth.init_db()
+    if not GOOGLE_CLIENT_ID:
+        warnings.warn(
+            "VITE_GOOGLE_CLIENT_ID / GOOGLE_CLIENT_ID is not set. "
+            "Google Sign-In will be unavailable.",
+            stacklevel=1,
+        )
+    if _API_TOKEN_MAP:
+        print(
+            f"[INFO] {len(_API_TOKEN_MAP)} static API token(s) configured.",
+            flush=True,
+        )
+    yield
+
 app = FastAPI(
     title="Audio Processing API",
     description=(
         "Modular API for transcribing, summarizing, and visualizing audio. "
-        "Supports Google OAuth and email/password authentication."
+        "Supports Google OAuth, email/password, and static API token authentication."
     ),
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
@@ -49,32 +112,54 @@ app.add_middleware(
 )
 
 
-@app.on_event("startup")
-async def startup_event():
-    auth.init_db()
-    if not GOOGLE_CLIENT_ID:
-        import warnings
-        warnings.warn(
-            "VITE_GOOGLE_CLIENT_ID / GOOGLE_CLIENT_ID is not set.  "
-            "Google Sign-In will be unavailable.",
-            stacklevel=1,
-        )
-
-
 # =========================================================
 # SHARED AUTH HELPER
 # =========================================================
+def _check_api_token(token: str) -> Optional[str]:
+    """
+    Return the configured user_id when *token* matches one of the static API
+    tokens, otherwise return None.
+
+    Uses ``hmac.compare_digest`` for all comparisons to avoid leaking
+    information via timing side-channels.
+    """
+    for configured_token, user_id in _API_TOKEN_MAP.items():
+        if hmac.compare_digest(token, configured_token):
+            return user_id
+    return None
+
 
 def _resolve_user(token: str) -> str:
     """
-    Resolve and sanitize a user_id from either a basic-auth JWT or a Google
-    ID token.  The returned value is safe to use as a filesystem path component.
-    Raises HTTPException 401 if authentication fails.
+    Resolve and sanitize a user_id from one of three token types:
+
+      1. Static API token (configured via API_TOKENS env var)
+      2. Basic-auth JWT issued by this service
+      3. Google OAuth ID token
+
+    The returned value is safe to use as a filesystem path component.
+    Raises HTTPException 401 if none of the three paths succeeds.
     """
-    raw_id = auth.resolve_user_id(token, google_client_id=GOOGLE_CLIENT_ID)
-    # os.path.basename strips any directory separators from the user_id.
-    # This ensures the value cannot escape its intended directory even if
-    # a malformed token somehow carried a path payload.
+    # --- 1. Static API token (personal usage) ---
+    api_user_id = _check_api_token(token)
+    if api_user_id is not None:
+        safe_id = os.path.basename(api_user_id.strip())
+        if not safe_id:
+            raise HTTPException(
+                status_code=500,
+                detail="Invalid API token user_id configuration.",
+            )
+        return safe_id
+
+    # --- 2 & 3. Basic JWT / Google OAuth ---
+    try:
+        raw_id = auth.resolve_user_id(token, google_client_id=GOOGLE_CLIENT_ID)
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid or expired token.")
+
+    # os.path.basename strips any directory separators from the user_id so the
+    # value cannot escape its intended directory even if a malformed token
+    # somehow carried a path payload.
     safe_id = os.path.basename(raw_id.strip())
     if not safe_id:
         raise HTTPException(status_code=401, detail="Invalid user identity.")
@@ -107,7 +192,6 @@ def _sanitize_name(value: str, label: str = "name") -> str:
     """
     if "\0" in value:
         raise HTTPException(status_code=400, detail=f"Invalid {label}.")
-    # os.path.basename removes all leading directory components
     clean = os.path.basename(value.strip())
     if not clean:
         raise HTTPException(status_code=400, detail=f"Invalid {label}.")
@@ -153,39 +237,47 @@ def _write_manifest(job_dir: str, manifest: Dict[str, Any]) -> None:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
 
-def _summary_to_html(title: str, summary_text: str) -> str:
-    escaped = (
-        summary_text
+def _escape_html(text: str) -> str:
+    """Minimal HTML escaping for user-controlled content embedded in HTML."""
+    return (
+        text
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
-        .replace("\n", "<br>")
+        .replace('"', "&quot;")
+        .replace("'", "&#x27;")
     )
-    return f"""<!doctype html>
+
+
+def _summary_to_html(title: str, summary_text: str) -> str:
+    escaped_title = _escape_html(title)
+    escaped_body = _escape_html(summary_text).replace("\n", "<br>")
+    return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
+  <title>{escaped_title}</title>
   <style>
-    body {{ font-family: sans-serif; background: #f8fafc; margin: 0; padding: 2rem; }}
-    .wrap {{ max-width: 800px; margin: 0 auto; }}
-    .card {{ background: #fff; border-radius: 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); padding: 2rem; }}
-    .badge {{ display: inline-block; background: #e0e7ff; color: #3730a3; font-size: .75rem;
-              font-weight: 700; padding: .25rem .75rem; border-radius: 9999px; margin-bottom: 1rem; }}
-    h1 {{ margin: 0 0 .25rem; font-size: 1.5rem; color: #1e293b; }}
-    .meta {{ font-size: .8rem; color: #94a3b8; margin-bottom: 1.5rem; }}
-    .summary {{ line-height: 1.75; color: #334155; }}
-    .footer {{ margin-top: 2rem; font-size: .75rem; color: #94a3b8; }}
+    body {{font-family: system-ui, sans-serif; background: #f8fafc; margin: 0; padding: 2rem;}}
+    .wrap {{max-width: 720px; margin: auto;}}
+    .card {{background: #fff; border: 1px solid #e2e8f0; border-radius: 1rem; padding: 2rem;}}
+    .badge {{display:inline-block; background:#eef2ff; color:#4338ca;
+             font-size:.75rem; font-weight:700; padding:.25rem .75rem;
+             border-radius:9999px; margin-bottom:1rem;}}
+    h1 {{font-size:1.5rem; margin:.5rem 0;}}
+    .meta {{color:#64748b; font-size:.875rem; margin-bottom:1.5rem;}}
+    .summary {{line-height:1.75; color:#334155;}}
+    .footer {{margin-top:2rem; color:#94a3b8; font-size:.8rem;}}
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card">
       <div class="badge">Final Summary</div>
-      <h1>{title}</h1>
+      <h1>{escaped_title}</h1>
       <div class="meta">Generated by Audio Processing Pipeline</div>
-      <div class="summary">{escaped}</div>
+      <div class="summary">{escaped_body}</div>
       <div class="footer">Tip: Save/share this HTML file as a report.</div>
     </div>
   </div>
@@ -343,7 +435,10 @@ async def forgot_password(req: ForgotPasswordRequest):
     if user:
         reset_token = auth.create_reset_token(user["id"])
         auth.send_reset_email(str(req.email), reset_token)
-    return JSONResponse(status_code=200, content={"message": "If that email is registered, a reset link has been sent."})
+    return JSONResponse(
+        status_code=200,
+        content={"message": "If that email is registered, a reset link has been sent."},
+    )
 
 
 # =========================================================
@@ -358,7 +453,10 @@ async def reset_password(req: ResetPasswordRequest):
     """
     user_id = auth.consume_reset_token(req.token)
     auth.update_password(user_id, req.new_password)
-    return JSONResponse(status_code=200, content={"message": "Password updated successfully."})
+    return JSONResponse(
+        status_code=200,
+        content={"message": "Password updated successfully."},
+    )
 
 
 # =========================================================
@@ -373,7 +471,7 @@ async def change_password(
     """
     Change password for an authenticated basic-auth user.
     Requires 'Authorization: Bearer <token>' header.
-    Google OAuth users cannot use this endpoint (they manage passwords via Google).
+    Google OAuth and API-token users cannot use this endpoint.
     """
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Authentication required.")
@@ -417,9 +515,11 @@ async def transcribe_audio(
 
         # Build a filesystem-safe base name and unique folder name
         original_stem = os.path.splitext(file.filename or "recording")[0]
-        safe_stem = "".join(
-            c if c.isalnum() or c in "-_" else "_" for c in original_stem
-        ).strip("_") or "recording"
+        safe_stem = (
+            "".join(c if c.isalnum() or c in "-_" else "_" for c in original_stem)
+            .strip("_")
+            or "recording"
+        )
         folder_name = f"{safe_stem}_{int(time.time())}"
 
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
@@ -439,8 +539,8 @@ async def transcribe_audio(
         )
         os.remove(tmp_path)
 
-        json_name = f"{job_dir}/{safe_stem}.json"
-        txt_name = f"{job_dir}/{safe_stem}.txt"
+        json_name = _safe_join(job_dir, f"{safe_stem}.json")
+        txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
 
         # Transcribe + diarize
         print(f"\n[INFO] Transcribing {safe_stem}...")
@@ -460,8 +560,8 @@ async def transcribe_audio(
             },
             "files": {
                 "audio": wav_name,
-                "transcript_txt": txt_name,
-                "transcript_json": json_name,
+                "transcript_txt": os.path.basename(txt_name),
+                "transcript_json": os.path.basename(json_name),
             },
         }
         _write_manifest(job_dir, manifest)
@@ -517,7 +617,7 @@ async def summarize_audio(req: SummarizeRequest):
         with open(_safe_join(job_dir, summary_txt_name), "w", encoding="utf-8") as f:
             f.write(final_summary)
         with open(_safe_join(job_dir, summary_html_name), "w", encoding="utf-8") as f:
-            f.write(_summary_to_html(f"{file_name} – Final Summary", final_summary))
+            f.write(_summary_to_html(f"{file_name} - Final Summary", final_summary))
 
         manifest["provider"] = req.provider
         manifest["model"] = req.model

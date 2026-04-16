@@ -1,5 +1,5 @@
 """
-auth.py – Basic email/password authentication helpers.
+auth.py - Basic email/password authentication helpers.
 
 Responsibilities:
 - SQLite-backed user store (id, name, email, hashed_password)
@@ -33,8 +33,7 @@ from fastapi import HTTPException
 load_dotenv()
 DB_PATH: str = os.getenv("AUTH_DB_PATH", "auth.db")
 
-_DEFAULT_JWT_SECRET = "a49aa707223ccdebe7e22ddeed76f047914e142a524f2cb24aca74c222a83957e150fcd93fd90c012b227f8357dbb9b81714ad612a958d79ed83c6a2f0bd8c30"
-JWT_SECRET: str = os.getenv("JWT_SECRET", _DEFAULT_JWT_SECRET)
+JWT_SECRET: str = os.getenv("JWT_SECRET")
 JWT_ALGORITHM: str = "HS256"
 JWT_EXPIRES_HOURS: int = int(os.getenv("JWT_EXPIRES_HOURS", "24"))
 
@@ -44,7 +43,7 @@ def _check_jwt_secret() -> None:
     insecure default value.  A leaked JWT secret allows an attacker to forge
     authentication tokens for any user.
     """
-    if not JWT_SECRET or JWT_SECRET == _DEFAULT_JWT_SECRET:
+    if not JWT_SECRET:
         raise RuntimeError(
             "JWT_SECRET is not configured.  "
             "Set a strong random value in your .env file before starting the server.  "
