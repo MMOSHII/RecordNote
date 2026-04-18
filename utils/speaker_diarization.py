@@ -115,6 +115,68 @@ def merge_segments(segments: List[Tuple[float, float, int]]) -> List[Tuple[float
             out.append((float(s), float(e), int(spk)))
     return out
 
+def segment_distance(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    if a_end < b_start:
+        return b_start - a_end
+    if b_end < a_start:
+        return a_start - b_end
+    return 0.0
+
+def filter_short_speaker_participation(
+    segments: List[Dict[str, Any]],
+    total_audio_sec: float,
+    *,
+    min_participation_fraction: float = 1 / 24,
+) -> List[Dict[str, Any]]:
+    if not segments or total_audio_sec <= 0:
+        return segments
+
+    min_speaker_duration_sec = total_audio_sec * min_participation_fraction
+    tuples: List[Tuple[float, float, int]] = sorted(
+        [
+            (float(seg["start"]), float(seg["end"]), int(seg["speaker"]))
+            for seg in segments
+        ],
+        key=lambda x: (x[0], x[1]),
+    )
+
+    durations = collections.Counter()
+    for s, e, spk in tuples:
+        durations[spk] += (e - s)
+
+    valid_speakers = {spk for spk, dur in durations.items() if dur >= min_speaker_duration_sec}
+    if not valid_speakers:
+        valid_speakers = {max(durations.items(), key=lambda x: x[1])[0]}
+
+    reassigned = list(tuples)
+    for i, (s, e, spk) in enumerate(reassigned):
+        if spk in valid_speakers:
+            continue
+
+        nearest_speaker: Optional[int] = None
+        best_key = (float("inf"), float("inf"))
+        for j, (os, oe, ospk) in enumerate(reassigned):
+            if ospk not in valid_speakers:
+                continue
+            key = (segment_distance(s, e, os, oe), abs(i - j))
+            if key < best_key:
+                best_key = key
+                nearest_speaker = ospk
+
+        if nearest_speaker is None:
+            nearest_speaker = max(valid_speakers, key=lambda x: durations[x])
+        reassigned[i] = (s, e, nearest_speaker)
+
+    merged = merge_segments(reassigned)
+
+    remapped_durations = collections.Counter()
+    for s, e, spk in merged:
+        remapped_durations[spk] += (e - s)
+    remapped_order = [spk for spk, _ in remapped_durations.most_common()]
+    remap = {spk: i for i, spk in enumerate(remapped_order)}
+
+    return [{"start": float(s), "end": float(e), "speaker": int(remap[spk])} for s, e, spk in merged]
+
 
 # ==========================
 # VAD
@@ -275,6 +337,7 @@ def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str
     sr = SAMPLE_RATE
 
     diar_segments = diarize(wav, sr)
+    diar_segments = filter_short_speaker_participation(diar_segments, len(wav) / sr)
 
     if not diar_segments:
         with open(out_json, "w", encoding="utf-8") as f:
