@@ -118,6 +118,7 @@ def merge_segments(segments: List[Tuple[float, float, int]]) -> List[Tuple[float
     return out
 
 def segment_distance(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    """Return temporal gap between segments [a_start, a_end] and [b_start, b_end]."""
     if a_end < b_start:
         return b_start - a_end
     if b_end < a_start:
@@ -130,6 +131,7 @@ def filter_short_speaker_participation(
     *,
     min_participation_fraction: float = MIN_SPEAKER_DURATION_FRACTION,
 ) -> List[Dict[str, Any]]:
+    """Filter low-participation speakers and reassign their segments to nearest valid speakers."""
     if not segments or total_audio_sec <= 0:
         return segments
 
@@ -176,6 +178,7 @@ def filter_short_speaker_participation(
 
     merged = merge_segments(reassigned)
 
+    # Recompute after merge because segment merges can change per-speaker totals.
     remapped_durations = collections.Counter()
     for s, e, spk in merged:
         remapped_durations[spk] += (e - s)
