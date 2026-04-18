@@ -53,7 +53,8 @@ CLUSTER_DISTANCE_THRESHOLD = 0.35
 SMOOTH_WIN = 7
 MERGE_GAP_SEC = 0.30
 MIN_SEGMENT_LEN_SEC = 0
-MIN_SPEAKER_PARTICIPATION_FRACTION = 1 / 24
+# Speakers with less than ~4.17% of total audio speaking time are treated as short participation.
+MIN_SPEAKER_DURATION_FRACTION = 1 / 24
 
 # Transcription language (set None to let whisper auto-detect)
 TRANSCRIBE_LANG: Optional[str] = None
@@ -127,7 +128,7 @@ def filter_short_speaker_participation(
     segments: List[Dict[str, Any]],
     total_audio_sec: float,
     *,
-    min_participation_fraction: float = MIN_SPEAKER_PARTICIPATION_FRACTION,
+    min_participation_fraction: float = MIN_SPEAKER_DURATION_FRACTION,
 ) -> List[Dict[str, Any]]:
     if not segments or total_audio_sec <= 0:
         return segments
@@ -150,7 +151,11 @@ def filter_short_speaker_participation(
         valid_speakers = {max(durations.items(), key=lambda x: x[1])[0]}
 
     reassigned = list(tuples)
-    valid_segments = [(j, os, oe, ospk) for j, (os, oe, ospk) in enumerate(reassigned) if ospk in valid_speakers]
+    valid_segments = [
+        (j, other_start, other_end, other_speaker)
+        for j, (other_start, other_end, other_speaker) in enumerate(reassigned)
+        if other_speaker in valid_speakers
+    ]
     for i, (s, e, spk) in enumerate(reassigned):
         if spk in valid_speakers:
             continue
@@ -158,12 +163,12 @@ def filter_short_speaker_participation(
         nearest_speaker: Optional[int] = None
         # Start with a worst-case key and minimize by (time distance, index distance).
         best_key = (float("inf"), float("inf"))
-        for j, os, oe, ospk in valid_segments:
+        for j, other_start, other_end, other_speaker in valid_segments:
             # Prefer closest segment in time; use index distance as a deterministic tie-breaker.
-            key = (segment_distance(s, e, os, oe), abs(i - j))
+            key = (segment_distance(s, e, other_start, other_end), abs(i - j))
             if key < best_key:
                 best_key = key
-                nearest_speaker = ospk
+                nearest_speaker = other_speaker
 
         if nearest_speaker is None:
             nearest_speaker = max(valid_speakers, key=lambda x: durations[x])
@@ -174,8 +179,8 @@ def filter_short_speaker_participation(
     remapped_durations = collections.Counter()
     for s, e, spk in merged:
         remapped_durations[spk] += (e - s)
-    remapped_order = [spk for spk, _ in remapped_durations.most_common()]
-    remap = {spk: i for i, spk in enumerate(remapped_order)}
+    speakers_by_duration = [spk for spk, _ in remapped_durations.most_common()]
+    remap = {spk: i for i, spk in enumerate(speakers_by_duration)}
 
     return [{"start": float(s), "end": float(e), "speaker": int(remap[spk])} for s, e, spk in merged]
 
