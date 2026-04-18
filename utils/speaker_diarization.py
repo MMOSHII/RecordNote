@@ -150,15 +150,16 @@ def filter_short_speaker_participation(
         valid_speakers = {max(durations.items(), key=lambda x: x[1])[0]}
 
     reassigned = list(tuples)
+    valid_segments = [(j, os, oe, ospk) for j, (os, oe, ospk) in enumerate(reassigned) if ospk in valid_speakers]
     for i, (s, e, spk) in enumerate(reassigned):
         if spk in valid_speakers:
             continue
 
         nearest_speaker: Optional[int] = None
+        # Start with a worst-case key and minimize by (time distance, index distance).
         best_key = (float("inf"), float("inf"))
-        for j, (os, oe, ospk) in enumerate(reassigned):
-            if ospk not in valid_speakers:
-                continue
+        for j, os, oe, ospk in valid_segments:
+            # Prefer closest segment in time; use index distance as a deterministic tie-breaker.
             key = (segment_distance(s, e, os, oe), abs(i - j))
             if key < best_key:
                 best_key = key
