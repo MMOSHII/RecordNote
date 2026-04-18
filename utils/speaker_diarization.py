@@ -53,6 +53,7 @@ CLUSTER_DISTANCE_THRESHOLD = 0.35
 SMOOTH_WIN = 7
 MERGE_GAP_SEC = 0.30
 MIN_SEGMENT_LEN_SEC = 0
+MIN_SPEAKER_PARTICIPATION_FRACTION = 1 / 24
 
 # Transcription language (set None to let whisper auto-detect)
 TRANSCRIBE_LANG: Optional[str] = None
@@ -126,7 +127,7 @@ def filter_short_speaker_participation(
     segments: List[Dict[str, Any]],
     total_audio_sec: float,
     *,
-    min_participation_fraction: float = 1 / 24,
+    min_participation_fraction: float = MIN_SPEAKER_PARTICIPATION_FRACTION,
 ) -> List[Dict[str, Any]]:
     if not segments or total_audio_sec <= 0:
         return segments
