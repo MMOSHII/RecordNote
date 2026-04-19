@@ -110,7 +110,7 @@ def _extract_json_object(text: str) -> Dict[str, Any] | None:
     end = text.rfind("}")
     if start != -1 and end != -1 and end > start:
         try:
-            obj = json.loads(text[start : end + 1])
+            obj = json.loads(text[start:end + 1])
             return obj if isinstance(obj, dict) else None
         except json.JSONDecodeError:
             return None
