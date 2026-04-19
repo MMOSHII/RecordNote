@@ -53,6 +53,8 @@ CLUSTER_DISTANCE_THRESHOLD = 0.35
 SMOOTH_WIN = 7
 MERGE_GAP_SEC = 0.30
 MIN_SEGMENT_LEN_SEC = 0
+# Speakers with less than ~4.17% of total audio speaking time are treated as short participation.
+MIN_SPEAKER_DURATION_FRACTION = 1 / 24
 
 # Transcription language (set None to let whisper auto-detect)
 TRANSCRIBE_LANG: Optional[str] = None
@@ -114,6 +116,76 @@ def merge_segments(segments: List[Tuple[float, float, int]]) -> List[Tuple[float
         if (e - s) >= MIN_SEGMENT_LEN_SEC:
             out.append((float(s), float(e), int(spk)))
     return out
+
+def segment_distance(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    """Return temporal gap between segments [a_start, a_end] and [b_start, b_end]."""
+    if a_end < b_start:
+        return b_start - a_end
+    if b_end < a_start:
+        return a_start - b_end
+    return 0.0
+
+def filter_short_speaker_participation(
+    segments: List[Dict[str, Any]],
+    total_audio_sec: float,
+    *,
+    min_participation_fraction: float = MIN_SPEAKER_DURATION_FRACTION,
+) -> List[Dict[str, Any]]:
+    """Filter low-participation speakers and reassign their segments to nearest valid speakers."""
+    if not segments or total_audio_sec <= 0:
+        return segments
+
+    min_speaker_duration_sec = total_audio_sec * min_participation_fraction
+    tuples: List[Tuple[float, float, int]] = sorted(
+        [
+            (float(seg["start"]), float(seg["end"]), int(seg["speaker"]))
+            for seg in segments
+        ],
+        key=lambda x: (x[0], x[1]),
+    )
+
+    durations = collections.Counter()
+    for s, e, spk in tuples:
+        durations[spk] += (e - s)
+
+    valid_speakers = {spk for spk, dur in durations.items() if dur >= min_speaker_duration_sec}
+    if not valid_speakers:
+        valid_speakers = {max(durations.items(), key=lambda x: x[1])[0]}
+
+    reassigned = list(tuples)
+    valid_segments = [
+        (j, other_start, other_end, other_speaker)
+        for j, (other_start, other_end, other_speaker) in enumerate(reassigned)
+        if other_speaker in valid_speakers
+    ]
+    for i, (s, e, spk) in enumerate(reassigned):
+        if spk in valid_speakers:
+            continue
+
+        nearest_speaker: Optional[int] = None
+        # Start with a worst-case key and minimize by (time distance, index distance).
+        best_key = (float("inf"), float("inf"))
+        for j, other_start, other_end, other_speaker in valid_segments:
+            # Prefer closest segment in time; use index distance as a deterministic tie-breaker.
+            key = (segment_distance(s, e, other_start, other_end), abs(i - j))
+            if key < best_key:
+                best_key = key
+                nearest_speaker = other_speaker
+
+        if nearest_speaker is None:
+            nearest_speaker = max(valid_speakers, key=lambda x: durations[x])
+        reassigned[i] = (s, e, nearest_speaker)
+
+    merged = merge_segments(reassigned)
+
+    # Recompute after merge because segment merges can change per-speaker totals.
+    remapped_durations = collections.Counter()
+    for s, e, spk in merged:
+        remapped_durations[spk] += (e - s)
+    speakers_by_duration = [spk for spk, _ in remapped_durations.most_common()]
+    remap = {spk: i for i, spk in enumerate(speakers_by_duration)}
+
+    return [{"start": float(s), "end": float(e), "speaker": int(remap[spk])} for s, e, spk in merged]
 
 
 # ==========================
@@ -275,6 +347,7 @@ def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str
     sr = SAMPLE_RATE
 
     diar_segments = diarize(wav, sr)
+    diar_segments = filter_short_speaker_participation(diar_segments, len(wav) / sr)
 
     if not diar_segments:
         with open(out_json, "w", encoding="utf-8") as f:
