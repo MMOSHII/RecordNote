@@ -1,83 +1,346 @@
+"""
+CTranslate2-based multilingual translation using NLLB-200.
+
+Replaces the LLM-based translation backend with an efficient, low-resource
+CTranslate2 inference engine.  The default model is NLLB-200 distilled 600M,
+which supports 200+ languages via FLORES-200 language codes.
+
+On first use the model is downloaded from Hugging Face Hub and converted to
+CTranslate2 int8 format.  Subsequent calls reuse the cached model files.
+"""
+
 import json
+import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 _SPEAKER_PREFIX = re.compile(r"^(Speaker\s+[^:]+:)(.*)$", re.IGNORECASE)
 
+# ──────────────────────────────────────────────
+# Default model configuration
+# ──────────────────────────────────────────────
 
-def _extract_json_array(text: str) -> List[str]:
-    text = text.strip()
-    if not text:
-        return []
-    try:
-        data = json.loads(text)
-        if isinstance(data, list):
-            return [str(v) for v in data]
-    except json.JSONDecodeError:
-        pass
+DEFAULT_MODEL_NAME = "facebook/nllb-200-distilled-600M"
+DEFAULT_CT2_DIR = "models/nllb-200-distilled-600M-ct2"
+DEFAULT_DEVICE = "cpu"
+DEFAULT_COMPUTE_TYPE = "int8"
 
-    fence = re.search(r"```json\s*(\[[\s\S]*\])\s*```", text)
-    if fence:
-        try:
-            data = json.loads(fence.group(1))
-            if isinstance(data, list):
-                return [str(v) for v in data]
-        except json.JSONDecodeError:
-            pass
+# Batch size used when calling translator.translate_batch().
+# Larger values improve throughput; smaller values reduce peak RAM.
+CT2_BATCH_SIZE = 32
+CT2_BEAM_SIZE = 2
+CT2_MAX_DECODING_LENGTH = 512
 
-    start = text.find("[")
-    end = text.rfind("]")
-    if start != -1 and end != -1 and end > start:
-        try:
-            data = json.loads(text[start : end + 1])
-            if isinstance(data, list):
-                return [str(v) for v in data]
-        except json.JSONDecodeError:
-            pass
-    return []
+# ──────────────────────────────────────────────
+# FLORES-200 language code mapping
+# ──────────────────────────────────────────────
+# Maps common language names and ISO codes to FLORES-200 codes accepted by NLLB.
+# Raw FLORES-200 codes (e.g. "eng_Latn") are accepted directly without a lookup.
+FLORES200_CODES: Dict[str, str] = {
+    # English
+    "english": "eng_Latn", "en": "eng_Latn", "eng": "eng_Latn",
+    # Indonesian
+    "indonesian": "ind_Latn", "bahasa indonesia": "ind_Latn",
+    "id": "ind_Latn", "ind": "ind_Latn",
+    # Malay
+    "malay": "zsm_Latn", "bahasa melayu": "zsm_Latn", "ms": "zsm_Latn",
+    # French
+    "french": "fra_Latn", "français": "fra_Latn", "fr": "fra_Latn", "fra": "fra_Latn",
+    # German
+    "german": "deu_Latn", "deutsch": "deu_Latn", "de": "deu_Latn", "deu": "deu_Latn",
+    # Spanish
+    "spanish": "spa_Latn", "español": "spa_Latn", "es": "spa_Latn", "spa": "spa_Latn",
+    # Portuguese
+    "portuguese": "por_Latn", "português": "por_Latn", "pt": "por_Latn", "por": "por_Latn",
+    # Italian
+    "italian": "ita_Latn", "italiano": "ita_Latn", "it": "ita_Latn", "ita": "ita_Latn",
+    # Dutch
+    "dutch": "nld_Latn", "nederlands": "nld_Latn", "nl": "nld_Latn", "nld": "nld_Latn",
+    # Russian
+    "russian": "rus_Cyrl", "русский": "rus_Cyrl", "ru": "rus_Cyrl", "rus": "rus_Cyrl",
+    # Arabic
+    "arabic": "arb_Arab", "ar": "arb_Arab", "ara": "arb_Arab",
+    # Chinese Simplified
+    "chinese": "zho_Hans", "chinese simplified": "zho_Hans",
+    "zh": "zho_Hans", "zho": "zho_Hans", "mandarin": "zho_Hans",
+    # Chinese Traditional
+    "chinese traditional": "zho_Hant", "zh-tw": "zho_Hant",
+    # Japanese
+    "japanese": "jpn_Jpan", "ja": "jpn_Jpan", "jpn": "jpn_Jpan",
+    # Korean
+    "korean": "kor_Hang", "ko": "kor_Hang", "kor": "kor_Hang",
+    # Hindi
+    "hindi": "hin_Deva", "hi": "hin_Deva", "hin": "hin_Deva",
+    # Thai
+    "thai": "tha_Thai", "th": "tha_Thai", "tha": "tha_Thai",
+    # Vietnamese
+    "vietnamese": "vie_Latn", "tiếng việt": "vie_Latn", "vi": "vie_Latn", "vie": "vie_Latn",
+    # Turkish
+    "turkish": "tur_Latn", "türkçe": "tur_Latn", "tr": "tur_Latn", "tur": "tur_Latn",
+    # Polish
+    "polish": "pol_Latn", "polski": "pol_Latn", "pl": "pol_Latn", "pol": "pol_Latn",
+    # Ukrainian
+    "ukrainian": "ukr_Cyrl", "uk": "ukr_Cyrl", "ukr": "ukr_Cyrl",
+    # Swahili
+    "swahili": "swh_Latn", "kiswahili": "swh_Latn", "sw": "swh_Latn",
+    # Bengali
+    "bengali": "ben_Beng", "bangla": "ben_Beng", "bn": "ben_Beng", "ben": "ben_Beng",
+    # Tamil
+    "tamil": "tam_Taml", "ta": "tam_Taml", "tam": "tam_Taml",
+    # Urdu
+    "urdu": "urd_Arab", "ur": "urd_Arab", "urd": "urd_Arab",
+    # Persian / Farsi
+    "persian": "pes_Arab", "farsi": "pes_Arab", "fa": "pes_Arab",
+    # Swedish
+    "swedish": "swe_Latn", "svenska": "swe_Latn", "sv": "swe_Latn", "swe": "swe_Latn",
+    # Danish
+    "danish": "dan_Latn", "dansk": "dan_Latn", "da": "dan_Latn", "dan": "dan_Latn",
+    # Norwegian
+    "norwegian": "nob_Latn", "norsk": "nob_Latn", "no": "nob_Latn", "nob": "nob_Latn",
+    # Finnish
+    "finnish": "fin_Latn", "suomi": "fin_Latn", "fi": "fin_Latn", "fin": "fin_Latn",
+    # Greek
+    "greek": "ell_Grek", "ελληνικά": "ell_Grek", "el": "ell_Grek", "ell": "ell_Grek",
+    # Czech
+    "czech": "ces_Latn", "čeština": "ces_Latn", "cs": "ces_Latn", "ces": "ces_Latn",
+    # Romanian
+    "romanian": "ron_Latn", "română": "ron_Latn", "ro": "ron_Latn", "ron": "ron_Latn",
+    # Hungarian
+    "hungarian": "hun_Latn", "magyar": "hun_Latn", "hu": "hun_Latn", "hun": "hun_Latn",
+}
+
+_FLORES200_CODE_PATTERN = re.compile(r"^[a-z]{3}_[A-Z][a-z]{3}$")
 
 
-def _translate_batch(
-    llm: Any,
-    texts: List[str],
-    source_language: str,
-    target_language: str,
-    *,
-    offset: int = 0,
-) -> List[str]:
-    if not texts:
-        return []
-    prompt = (
-        "Translate each string from "
-        f"{source_language} to {target_language}.\n"
-        "Rules:\n"
-        "1) Keep meaning accurate and natural.\n"
-        "2) Keep line-level punctuation and tone.\n"
-        "3) Do not add explanations.\n"
-        "4) Return ONLY a JSON array of translated strings with exact same length/order.\n\n"
-        f"Input JSON array:\n{json.dumps(texts, ensure_ascii=False)}"
+def resolve_flores200(language: str) -> str:
+    """Resolve a language name, ISO code, or FLORES-200 code to its FLORES-200 tag.
+
+    Raises ValueError for unrecognised values.
+    """
+    stripped = language.strip()
+    if _FLORES200_CODE_PATTERN.match(stripped):
+        return stripped
+    code = FLORES200_CODES.get(stripped.lower())
+    if code is not None:
+        return code
+    raise ValueError(
+        f"Unknown language '{language}'. "
+        "Provide a language name (e.g. 'English', 'Indonesian') "
+        "or a FLORES-200 code (e.g. 'eng_Latn', 'ind_Latn')."
     )
-    response = llm.ask(prompt)
-    translated = _extract_json_array(response or "")
-    if len(translated) != len(texts):
-        raise ValueError(
-            "Translation output format mismatch: "
-            f"batch starting at index {offset}, expected {len(texts)} items but got {len(translated)}."
-        )
-    return translated
 
+
+# ──────────────────────────────────────────────
+# CTranslate2 translation engine
+# ──────────────────────────────────────────────
+
+class CTranslate2Translator:
+    """Multilingual translator backed by CTranslate2 and NLLB-200.
+
+    The model is downloaded from Hugging Face Hub and converted to
+    CTranslate2 int8 format on first use; subsequent calls reuse the
+    cached files.  The HuggingFace ``transformers`` tokenizer is used for
+    encoding and decoding so that special language tokens are handled
+    correctly.
+    """
+
+    def __init__(
+        self,
+        model_name: str = DEFAULT_MODEL_NAME,
+        ct2_dir: str = DEFAULT_CT2_DIR,
+        device: str = DEFAULT_DEVICE,
+        compute_type: str = DEFAULT_COMPUTE_TYPE,
+    ) -> None:
+        self._model_name = model_name
+        self._ct2_dir = ct2_dir
+        self._device = device
+        self._compute_type = compute_type
+        self._translator: Any = None
+        self._tokenizer: Any = None
+
+    # ── private helpers ──────────────────────────────────────────────────
+
+    def _ensure_model(self) -> None:
+        """Download and convert the HF model to CTranslate2 format if needed."""
+        ct2_model_file = os.path.join(self._ct2_dir, "model.bin")
+        if os.path.exists(ct2_model_file):
+            return
+
+        os.makedirs(self._ct2_dir, exist_ok=True)
+        print(f"[CTranslate2] Converting '{self._model_name}' to CTranslate2 format (int8).")
+        print("[CTranslate2] This is a one-time operation; the model will be cached locally.")
+
+        try:
+            from ctranslate2.converters import TransformersConverter
+        except ImportError as exc:
+            raise RuntimeError(
+                "ctranslate2>=4.0.0 is required for model conversion. "
+                "Install it with: pip install 'ctranslate2>=4.0.0'"
+            ) from exc
+
+        converter = TransformersConverter(
+            self._model_name,
+            low_cpu_mem_usage=True,
+        )
+        converter.convert(self._ct2_dir, quantization=self._compute_type, force=True)
+        print(f"[CTranslate2] Model saved to '{self._ct2_dir}'.")
+
+    def _load(self) -> None:
+        """Initialise translator and tokenizer (idempotent)."""
+        if self._translator is not None:
+            return
+
+        self._ensure_model()
+
+        try:
+            import ctranslate2
+        except ImportError as exc:
+            raise RuntimeError(
+                "ctranslate2 is not installed. Install it with: pip install 'ctranslate2>=4.0.0'"
+            ) from exc
+
+        try:
+            from transformers import AutoTokenizer
+        except ImportError as exc:
+            raise RuntimeError(
+                "transformers is required for tokenization. "
+                "Install it with: pip install 'transformers>=4.48.0'"
+            ) from exc
+
+        self._translator = ctranslate2.Translator(
+            self._ct2_dir,
+            device=self._device,
+            compute_type=self._compute_type,
+            # Use half the logical CPU count for inter-op parallelism to avoid
+            # contention with other threads in the server process.
+            inter_threads=max(1, (os.cpu_count() or 2) // 2),
+        )
+        self._tokenizer = AutoTokenizer.from_pretrained(self._model_name)
+        print(
+            f"[CTranslate2] Translator ready "
+            f"(device={self._device}, compute_type={self._compute_type})."
+        )
+
+    def _encode(self, texts: List[str], src_code: str) -> List[List[str]]:
+        """Tokenize a batch of texts for the given source language."""
+        self._tokenizer.src_lang = src_code
+        return [
+            self._tokenizer.convert_ids_to_tokens(
+                self._tokenizer(t, truncation=True, max_length=512)["input_ids"]
+            )
+            for t in texts
+        ]
+
+    def _decode(self, token_lists: List[List[str]]) -> List[str]:
+        """Decode a batch of token lists back to strings, skipping special tokens."""
+        results = []
+        for tokens in token_lists:
+            ids = self._tokenizer.convert_tokens_to_ids(tokens)
+            results.append(
+                self._tokenizer.decode(ids, skip_special_tokens=True)
+            )
+        return results
+
+    # ── public API ───────────────────────────────────────────────────────
+
+    def translate_batch(
+        self,
+        texts: List[str],
+        source_language: str,
+        target_language: str,
+        *,
+        batch_size: int = CT2_BATCH_SIZE,
+    ) -> List[str]:
+        """Translate a list of strings from *source_language* to *target_language*.
+
+        Languages may be specified as common names, ISO codes, or FLORES-200
+        codes (e.g. ``'Indonesian'``, ``'id'``, ``'ind_Latn'``).
+
+        Returns a list of the same length as *texts*.
+        """
+        if not texts:
+            return []
+
+        src_code = resolve_flores200(source_language)
+        tgt_code = resolve_flores200(target_language)
+
+        self._load()
+
+        results: List[str] = []
+        for offset in range(0, len(texts), batch_size):
+            chunk = texts[offset : offset + batch_size]
+            source_tokens = self._encode(chunk, src_code)
+            target_prefix = [[tgt_code]] * len(chunk)
+            translations = self._translator.translate_batch(
+                source_tokens,
+                target_prefix=target_prefix,
+                beam_size=CT2_BEAM_SIZE,
+                max_decoding_length=CT2_MAX_DECODING_LENGTH,
+            )
+            # Each hypothesis starts with the forced target-language prefix
+            # token; drop it before decoding.
+            output_tokens = [
+                res.hypotheses[0][1:] if res.hypotheses[0] and res.hypotheses[0][0] == tgt_code
+                else res.hypotheses[0]
+                for res in translations
+            ]
+            results.extend(self._decode(output_tokens))
+
+        return results
+
+
+# ──────────────────────────────────────────────
+# Singleton cache
+# ──────────────────────────────────────────────
+
+_translator_cache: Dict[str, "CTranslate2Translator"] = {}
+
+
+def get_translator(
+    model_name: Optional[str] = None,
+    *,
+    ct2_dir: Optional[str] = None,
+    device: str = DEFAULT_DEVICE,
+    compute_type: str = DEFAULT_COMPUTE_TYPE,
+) -> CTranslate2Translator:
+    """Return a cached :class:`CTranslate2Translator` instance.
+
+    Instances are keyed by ``model_name:device:compute_type`` so repeated
+    calls with the same arguments avoid redundant initialisation.
+    """
+    name = model_name or DEFAULT_MODEL_NAME
+    key = f"{name}:{device}:{compute_type}"
+    if key not in _translator_cache:
+        _translator_cache[key] = CTranslate2Translator(
+            model_name=name,
+            ct2_dir=ct2_dir or DEFAULT_CT2_DIR,
+            device=device,
+            compute_type=compute_type,
+        )
+    return _translator_cache[key]
+
+
+# ──────────────────────────────────────────────
+# File-level translation helpers
+# ──────────────────────────────────────────────
 
 def translate_plain_text_file(
     input_path: str | Path,
     output_path: str | Path,
-    llm: Any,
+    translator: CTranslate2Translator,
     source_language: str,
     target_language: str,
     *,
-    batch_size: int = 24,
+    batch_size: int = CT2_BATCH_SIZE,
 ) -> None:
+    """Translate a plain-text transcript file preserving structure.
+
+    Speaker-prefix labels (``Speaker N:``) are kept intact; only the speech
+    content following the label is translated.  Empty lines and whitespace
+    are preserved verbatim.
+    """
     in_path = Path(input_path)
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -101,28 +364,27 @@ def translate_plain_text_file(
         if content:
             items.append((i, leading, prefix, trailing + nl, content))
 
-    contents = [item[4] for item in items]
+    if not items:
+        out_path.write_text("".join(lines), encoding="utf-8")
+        return
 
-    translated_contents: List[str] = []
-    for i in range(0, len(contents), batch_size):
-        chunk = contents[i : i + batch_size]
-        translated_contents.extend(
-            _translate_batch(
-                llm,
-                chunk,
-                source_language,
-                target_language,
-                offset=i,
-            )
-        )
+    contents = [item[4] for item in items]
+    translated_contents = translator.translate_batch(
+        contents,
+        source_language,
+        target_language,
+        batch_size=batch_size,
+    )
 
     if len(translated_contents) != len(items):
         raise ValueError(
-            "Incomplete translation result for text file: "
+            f"Incomplete translation result for text file: "
             f"expected {len(items)} translated lines but got {len(translated_contents)}."
         )
 
-    for (line_index, leading, prefix, suffix, _), translated_core in zip(items, translated_contents):
+    for (line_index, leading, prefix, suffix, _), translated_core in zip(
+        items, translated_contents
+    ):
         if prefix:
             lines[line_index] = f"{leading}{prefix} {translated_core}{suffix}"
         else:
@@ -134,12 +396,17 @@ def translate_plain_text_file(
 def translate_json_transcript(
     input_path: str | Path,
     output_path: str | Path,
-    llm: Any,
+    translator: CTranslate2Translator,
     source_language: str,
     target_language: str,
     *,
-    batch_size: int = 24,
+    batch_size: int = CT2_BATCH_SIZE,
 ) -> None:
+    """Translate a JSON transcript preserving structure, timestamps, and speaker metadata.
+
+    Both the top-level ``text`` field and nested ``whisper`` segment texts are
+    translated.  All other fields are kept unchanged.
+    """
     in_path = Path(input_path)
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,24 +429,19 @@ def translate_json_transcript(
                         refs.append((w_seg, "text"))
                         texts.append(w_text)
 
-    translated: List[str] = []
-    for i in range(0, len(texts), batch_size):
-        chunk = texts[i : i + batch_size]
-        translated.extend(
-            _translate_batch(
-                llm,
-                chunk,
-                source_language,
-                target_language,
-                offset=i,
-            )
+    if texts:
+        translated = translator.translate_batch(
+            texts,
+            source_language,
+            target_language,
+            batch_size=batch_size,
         )
-
-    for i, (obj, key) in enumerate(refs):
-        if i < len(translated):
-            obj[key] = translated[i]
+        for i, (obj, key) in enumerate(refs):
+            if i < len(translated):
+                obj[key] = translated[i]
 
     out_path.write_text(
         json.dumps(data, ensure_ascii=False, indent=4),
         encoding="utf-8",
     )
+

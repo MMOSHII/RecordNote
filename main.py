@@ -359,9 +359,9 @@ class TranslateRequest(BaseModel):
     file_name: str
     source_language: str
     target_language: str
-    provider: str = "ollama"
-    model: Optional[str] = None
-    api_key: Optional[str] = None
+    # Optional CTranslate2 model override (HF repo id or local path).
+    # Defaults to facebook/nllb-200-distilled-600M when not specified.
+    ct2_model: Optional[str] = None
     files: Optional[List[Literal["json", "txt", "summary_txt"]]] = None
 
 
@@ -566,6 +566,7 @@ from utils import (
     save_results,
     translate_json_transcript,
     translate_plain_text_file,
+    get_translator,
 )
 
 
@@ -685,7 +686,7 @@ async def translate_outputs(req: TranslateRequest):
 
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         manifest = _read_manifest(job_dir)
-        llm = make_provider(req.provider, model=req.model, api_key=req.api_key)
+        translator = get_translator(req.ct2_model)
 
         selected = req.files or ["json", "txt", "summary_txt"]
         translated_files: Dict[str, str] = {}
@@ -697,7 +698,7 @@ async def translate_outputs(req: TranslateRequest):
                 raise HTTPException(status_code=404, detail="JSON transcript not found.")
             dst_json_name = f"{file_name}_{lang_pair}.json"
             dst_json = _safe_join(job_dir, dst_json_name)
-            translate_json_transcript(src_json, dst_json, llm, source_language, target_language)
+            translate_json_transcript(src_json, dst_json, translator, source_language, target_language)
             translated_files["transcript_json"] = dst_json_name
 
         if "txt" in selected:
@@ -706,7 +707,7 @@ async def translate_outputs(req: TranslateRequest):
                 raise HTTPException(status_code=404, detail="TXT transcript not found.")
             dst_txt_name = f"{file_name}_{lang_pair}.txt"
             dst_txt = _safe_join(job_dir, dst_txt_name)
-            translate_plain_text_file(src_txt, dst_txt, llm, source_language, target_language)
+            translate_plain_text_file(src_txt, dst_txt, translator, source_language, target_language)
             translated_files["transcript_txt"] = dst_txt_name
 
         if "summary_txt" in selected:
@@ -715,7 +716,7 @@ async def translate_outputs(req: TranslateRequest):
                 raise HTTPException(status_code=404, detail="Final summary TXT not found.")
             dst_summary_name = f"{file_name}_final_summary_{lang_pair}.txt"
             dst_summary = _safe_join(job_dir, dst_summary_name)
-            translate_plain_text_file(src_summary, dst_summary, llm, source_language, target_language)
+            translate_plain_text_file(src_summary, dst_summary, translator, source_language, target_language)
             translated_files["summary_txt"] = dst_summary_name
 
         if "translations" not in manifest:
