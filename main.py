@@ -38,6 +38,9 @@ load_dotenv()
 
 GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID")
 BASE_DIR = "Data"
+SPEECH_BAND_LOW_HZ = 80
+SPEECH_BAND_HIGH_HZ = 7800
+NOISE_FLOOR_DB = -25
 
 # Files produced per job folder:
 #   <base>.wav
@@ -216,12 +219,31 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
+def _language_token(value: str) -> str:
+    """
+    Normalize language labels (name or code) to filesystem-safe lowercase tokens.
+    """
+    cleaned = "".join(c.lower() if c.isalnum() else "_" for c in value.strip())
+    token = "_".join(part for part in cleaned.split("_") if part)
+    if not token:
+        raise HTTPException(status_code=400, detail="Invalid language value.")
+    return token[:40]
+
+
+def _try_apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
     """
     Apply lightweight speech-focused denoising before transcription.
+    input_wav: source WAV path.
+    output_wav: destination path for denoised WAV.
+    Filters:
+      - highpass at SPEECH_BAND_LOW_HZ
+      - lowpass at SPEECH_BAND_HIGH_HZ
+      - afftdn with NOISE_FLOOR_DB
     Returns True on success and False when falling back to the original file.
     """
     try:
+        # Keep the speech band and reduce stationary noise
+        # efficiently for long files before the diarization/transcription step.
         (
             ffmpeg
             .input(input_wav)
@@ -229,7 +251,11 @@ def _apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
                 output_wav,
                 ac=1,
                 ar=16000,
-                af="highpass=f=80,lowpass=f=7800,afftdn=nf=-25",
+                af=(
+                    f"highpass=f={SPEECH_BAND_LOW_HZ},"
+                    f"lowpass=f={SPEECH_BAND_HIGH_HZ},"
+                    f"afftdn=nf={NOISE_FLOOR_DB}"
+                ),
             )
             .run(overwrite_output=True, quiet=True)
         )
@@ -584,7 +610,7 @@ async def transcribe_audio(
 
         denoised_wav_name = f"{safe_stem}_denoised.wav"
         denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
-        noise_reduction_applied = _apply_noise_reduction(wav_path, denoised_wav_path)
+        noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
         audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
 
         json_name = _safe_join(job_dir, f"{safe_stem}.json")
@@ -652,8 +678,10 @@ async def translate_outputs(req: TranslateRequest):
         target_language = req.target_language.strip()
         if not source_language or not target_language:
             raise HTTPException(status_code=400, detail="source_language and target_language are required.")
-        if source_language.lower() == target_language.lower():
-            raise HTTPException(status_code=400, detail="source_language and target_language must differ.")
+        if source_language.casefold() == target_language.casefold():
+            raise HTTPException(status_code=400, detail="Source and target languages cannot be the same.")
+        source_token = _language_token(source_language)
+        target_token = _language_token(target_language)
 
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         manifest = _read_manifest(job_dir)
@@ -661,7 +689,7 @@ async def translate_outputs(req: TranslateRequest):
 
         selected = req.files or ["json", "txt", "summary_txt"]
         translated_files: Dict[str, str] = {}
-        lang_pair = f"{source_language}_to_{target_language}".replace(" ", "_").lower()
+        lang_pair = f"{source_token}_to_{target_token}"
 
         if "json" in selected:
             src_json = _safe_join(job_dir, f"{file_name}.json")

@@ -40,7 +40,12 @@ def _extract_json_array(text: str) -> List[str]:
 
 
 def _translate_batch(
-    llm: Any, texts: List[str], source_language: str, target_language: str
+    llm: Any,
+    texts: List[str],
+    source_language: str,
+    target_language: str,
+    *,
+    offset: int = 0,
 ) -> List[str]:
     if not texts:
         return []
@@ -57,7 +62,10 @@ def _translate_batch(
     response = llm.ask(prompt)
     translated = _extract_json_array(response or "")
     if len(translated) != len(texts):
-        return texts
+        raise ValueError(
+            "Translation output format mismatch: "
+            f"batch starting at index {offset}, expected {len(texts)} items but got {len(translated)}."
+        )
     return translated
 
 
@@ -75,7 +83,7 @@ def translate_plain_text_file(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     lines = in_path.read_text(encoding="utf-8").splitlines(keepends=True)
-    items: List[Tuple[int, str, str, str]] = []
+    items: List[Tuple[int, str, str, str, str]] = []
     for i, line in enumerate(lines):
         nl = "\n" if line.endswith("\n") else ""
         body = line[:-1] if nl else line
@@ -91,28 +99,30 @@ def translate_plain_text_file(
             prefix = m.group(1)
             content = m.group(2).lstrip()
         if content:
-            items.append((i, leading, prefix, trailing + nl))
+            items.append((i, leading, prefix, trailing + nl, content))
 
-    contents: List[str] = []
-    for i, line in enumerate(lines):
-        body = line[:-1] if line.endswith("\n") else line
-        core = body.strip()
-        if not core:
-            continue
-        m = _SPEAKER_PREFIX.match(core)
-        contents.append(m.group(2).lstrip() if m else core)
+    contents = [item[4] for item in items]
 
     translated_contents: List[str] = []
     for i in range(0, len(contents), batch_size):
         chunk = contents[i : i + batch_size]
         translated_contents.extend(
-            _translate_batch(llm, chunk, source_language, target_language)
+            _translate_batch(
+                llm,
+                chunk,
+                source_language,
+                target_language,
+                offset=i,
+            )
         )
 
-    t_idx = 0
-    for line_index, leading, prefix, suffix in items:
-        translated_core = translated_contents[t_idx] if t_idx < len(translated_contents) else ""
-        t_idx += 1
+    if len(translated_contents) != len(items):
+        raise ValueError(
+            "Incomplete translation result for text file: "
+            f"expected {len(items)} translated lines but got {len(translated_contents)}."
+        )
+
+    for (line_index, leading, prefix, suffix, _), translated_core in zip(items, translated_contents):
         if prefix:
             lines[line_index] = f"{leading}{prefix} {translated_core}{suffix}"
         else:
@@ -155,7 +165,15 @@ def translate_json_transcript(
     translated: List[str] = []
     for i in range(0, len(texts), batch_size):
         chunk = texts[i : i + batch_size]
-        translated.extend(_translate_batch(llm, chunk, source_language, target_language))
+        translated.extend(
+            _translate_batch(
+                llm,
+                chunk,
+                source_language,
+                target_language,
+                offset=i,
+            )
+        )
 
     for i, (obj, key) in enumerate(refs):
         if i < len(translated):
