@@ -32,6 +32,7 @@ DEFAULT_COMPUTE_TYPE = "int8"
 CT2_BATCH_SIZE = 32
 CT2_BEAM_SIZE = 2
 CT2_MAX_DECODING_LENGTH = 512
+CT2_MAX_ENCODING_LENGTH = 512
 
 # ──────────────────────────────────────────────
 # FLORES-200 language code mapping
@@ -228,7 +229,7 @@ class CTranslate2Translator:
         self._tokenizer.src_lang = src_code
         return [
             self._tokenizer.convert_ids_to_tokens(
-                self._tokenizer(t, truncation=True, max_length=512)["input_ids"]
+                self._tokenizer(t, truncation=True, max_length=CT2_MAX_ENCODING_LENGTH)["input_ids"]
             )
             for t in texts
         ]
@@ -436,9 +437,13 @@ def translate_json_transcript(
             target_language,
             batch_size=batch_size,
         )
-        for i, (obj, key) in enumerate(refs):
-            if i < len(translated):
-                obj[key] = translated[i]
+        if len(translated) != len(texts):
+            raise ValueError(
+                f"Incomplete translation result for JSON transcript: "
+                f"expected {len(texts)} items but got {len(translated)}."
+            )
+        for (obj, key), translated_text in zip(refs, translated):
+            obj[key] = translated_text
 
     out_path.write_text(
         json.dumps(data, ensure_ascii=False, indent=4),

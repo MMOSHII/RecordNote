@@ -568,6 +568,7 @@ from utils import (
     translate_plain_text_file,
     get_translator,
 )
+from utils.translate import resolve_flores200
 
 
 @app.post("/api/v1/transcribe")
@@ -679,8 +680,18 @@ async def translate_outputs(req: TranslateRequest):
         target_language = req.target_language.strip()
         if not source_language or not target_language:
             raise HTTPException(status_code=400, detail="source_language and target_language are required.")
-        if source_language.casefold() == target_language.casefold():
-            raise HTTPException(status_code=400, detail="Source and target languages cannot be the same.")
+        # Resolve to FLORES-200 codes early so that equivalent labels like
+        # "en" and "English" are correctly detected as the same language.
+        try:
+            src_flores = resolve_flores200(source_language)
+            tgt_flores = resolve_flores200(target_language)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if src_flores == tgt_flores:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Source and target languages cannot be the same (both resolved to '{src_flores}').",
+            )
         source_token = _language_token(source_language)
         target_token = _language_token(target_language)
 
