@@ -38,6 +38,9 @@ load_dotenv()
 
 GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID")
 BASE_DIR = "Data"
+SPEECH_BAND_LOW_HZ = 80
+SPEECH_BAND_HIGH_HZ = 7800
+NOISE_FLOOR_DB = -25
 
 # Files produced per job folder:
 #   <base>.wav
@@ -216,6 +219,52 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def _language_token(value: str) -> str:
+    """
+    Normalize language labels (name or code) to filesystem-safe lowercase tokens.
+    """
+    cleaned = "".join(c.lower() if c.isalnum() else "_" for c in value.strip())
+    token = "_".join(part for part in cleaned.split("_") if part)
+    if not token:
+        raise HTTPException(status_code=400, detail="Invalid language value.")
+    return token[:40]
+
+
+def _try_apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
+    """
+    Apply lightweight speech-focused denoising before transcription.
+    input_wav: source WAV path.
+    output_wav: destination path for denoised WAV.
+    Filters:
+      - highpass at SPEECH_BAND_LOW_HZ
+      - lowpass at SPEECH_BAND_HIGH_HZ
+      - afftdn with NOISE_FLOOR_DB
+    Returns True on success and False when falling back to the original file.
+    """
+    try:
+        # Keep the speech band and reduce stationary noise
+        # efficiently for long files before the diarization/transcription step.
+        (
+            ffmpeg
+            .input(input_wav)
+            .output(
+                output_wav,
+                ac=1,
+                ar=16000,
+                af=(
+                    f"highpass=f={SPEECH_BAND_LOW_HZ},"
+                    f"lowpass=f={SPEECH_BAND_HIGH_HZ},"
+                    f"afftdn=nf={NOISE_FLOOR_DB}"
+                ),
+            )
+            .run(overwrite_output=True, quiet=True)
+        )
+        return True
+    except Exception:
+        traceback.print_exc()
+        return False
+
+
 # =========================================================
 # MANIFEST (job metadata) helpers
 # =========================================================
@@ -302,6 +351,18 @@ class VisualizeRequest(BaseModel):
     google_token: str
     folder_name: str
     file_name: str
+
+
+class TranslateRequest(BaseModel):
+    google_token: str
+    folder_name: str
+    file_name: str
+    source_language: str
+    target_language: str
+    # Optional CTranslate2 model override (HF repo id or local path).
+    # Defaults to facebook/nllb-200-distilled-600M when not specified.
+    ct2_model: Optional[str] = None
+    files: Optional[List[Literal["json", "txt", "summary_txt"]]] = None
 
 
 # ---- auth request models --------------------------------
@@ -497,7 +558,17 @@ async def change_password(
 # =========================================================
 
 from tools import json_to_txt, extract_records, generate_timeline, load_transcript_vizualize
-from utils import diarize_and_transcribe, load_transcript, make_provider, summarize_pipeline, save_results
+from utils import (
+    diarize_and_transcribe,
+    load_transcript,
+    make_provider,
+    summarize_pipeline,
+    save_results,
+    translate_json_transcript,
+    translate_plain_text_file,
+    get_translator,
+)
+from utils.translate import resolve_flores200
 
 
 @app.post("/api/v1/transcribe")
@@ -539,12 +610,17 @@ async def transcribe_audio(
         )
         os.remove(tmp_path)
 
+        denoised_wav_name = f"{safe_stem}_denoised.wav"
+        denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
+        noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
+        audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
+
         json_name = _safe_join(job_dir, f"{safe_stem}.json")
         txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
 
         # Transcribe + diarize
         print(f"\n[INFO] Transcribing {safe_stem}...")
-        diarize_and_transcribe(wav_path, json_name, lang=transcribe_lang)
+        diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
         json_to_txt(json_name, txt_name)
 
         manifest: Dict[str, Any] = {
@@ -557,11 +633,17 @@ async def transcribe_audio(
                 "transcribe": "done",
                 "summarize": "pending",
                 "visualize": "pending",
+                "translate": "pending",
             },
             "files": {
                 "audio": wav_name,
+                "audio_denoised": denoised_wav_name if noise_reduction_applied else None,
                 "transcript_txt": os.path.basename(txt_name),
                 "transcript_json": os.path.basename(json_name),
+            },
+            "audio_processing": {
+                "noise_reduction_applied": noise_reduction_applied,
+                "transcription_source": os.path.basename(audio_for_transcription),
             },
         }
         _write_manifest(job_dir, manifest)
@@ -572,6 +654,98 @@ async def transcribe_audio(
                 "message": "Transcription complete",
                 "folder_name": folder_name,
                 "file_name": safe_stem,
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# API: TRANSLATE
+# =========================================================
+@app.post("/api/v1/translate")
+async def translate_outputs(req: TranslateRequest):
+    """
+    Translate generated artifacts and save translated files as separate outputs.
+    Supports: .json, .txt, and _final_summary.txt.
+    """
+    try:
+        user_id = _resolve_user(req.google_token)
+        folder_name = _sanitize_name(req.folder_name, "folder_name")
+        file_name = _sanitize_name(req.file_name, "file_name")
+        source_language = req.source_language.strip()
+        target_language = req.target_language.strip()
+        if not source_language or not target_language:
+            raise HTTPException(status_code=400, detail="source_language and target_language are required.")
+        # Resolve to FLORES-200 codes early so that equivalent labels like
+        # "en" and "English" are correctly detected as the same language.
+        try:
+            src_flores = resolve_flores200(source_language)
+            tgt_flores = resolve_flores200(target_language)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if src_flores == tgt_flores:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Source and target languages cannot be the same (both resolved to '{src_flores}').",
+            )
+        source_token = _language_token(source_language)
+        target_token = _language_token(target_language)
+
+        job_dir = _safe_join(BASE_DIR, user_id, folder_name)
+        manifest = _read_manifest(job_dir)
+        translator = get_translator(req.ct2_model)
+
+        selected = req.files or ["json", "txt", "summary_txt"]
+        translated_files: Dict[str, str] = {}
+        lang_pair = f"{source_token}_to_{target_token}"
+
+        if "json" in selected:
+            src_json = _safe_join(job_dir, f"{file_name}.json")
+            if not os.path.exists(src_json):
+                raise HTTPException(status_code=404, detail="JSON transcript not found.")
+            dst_json_name = f"{file_name}_{lang_pair}.json"
+            dst_json = _safe_join(job_dir, dst_json_name)
+            translate_json_transcript(src_json, dst_json, translator, source_language, target_language)
+            translated_files["transcript_json"] = dst_json_name
+
+        if "txt" in selected:
+            src_txt = _safe_join(job_dir, f"{file_name}.txt")
+            if not os.path.exists(src_txt):
+                raise HTTPException(status_code=404, detail="TXT transcript not found.")
+            dst_txt_name = f"{file_name}_{lang_pair}.txt"
+            dst_txt = _safe_join(job_dir, dst_txt_name)
+            translate_plain_text_file(src_txt, dst_txt, translator, source_language, target_language)
+            translated_files["transcript_txt"] = dst_txt_name
+
+        if "summary_txt" in selected:
+            src_summary = _safe_join(job_dir, f"{file_name}_final_summary.txt")
+            if not os.path.exists(src_summary):
+                raise HTTPException(status_code=404, detail="Final summary TXT not found.")
+            dst_summary_name = f"{file_name}_final_summary_{lang_pair}.txt"
+            dst_summary = _safe_join(job_dir, dst_summary_name)
+            translate_plain_text_file(src_summary, dst_summary, translator, source_language, target_language)
+            translated_files["summary_txt"] = dst_summary_name
+
+        if "translations" not in manifest:
+            manifest["translations"] = {}
+        manifest["translations"][lang_pair] = translated_files
+        manifest["status"]["translate"] = "done"
+        manifest["updated_at"] = _now_iso()
+        _write_manifest(job_dir, manifest)
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "message": "Translation complete",
+                "folder_name": folder_name,
+                "file_name": file_name,
+                "source_language": source_language,
+                "target_language": target_language,
+                "files": translated_files,
             },
         )
     except HTTPException:
