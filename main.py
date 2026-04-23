@@ -739,7 +739,7 @@ async def upload_init(req: ChunkedUploadInitRequest):
         )
 
         upload_id = f"up_{uuid.uuid4().hex}"
-        upload_directory = _safe_join(BASE_DIR, user_id, _UPLOADS_SUBDIR, upload_id)
+        upload_directory = _upload_dir(user_id, upload_id)
         os.makedirs(upload_directory, exist_ok=True)
 
         state: Dict[str, Any] = {
@@ -860,7 +860,8 @@ async def upload_status(upload_id: str, google_token: str):
 
         total_chunks: int = state["total_chunks"]
         received: List[int] = state["received_chunks"]
-        missing = [i for i in range(total_chunks) if i not in received]
+        received_set = set(received)
+        missing = [i for i in range(total_chunks) if i not in received_set]
 
         return JSONResponse(
             status_code=200,
@@ -905,7 +906,8 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
         total_chunks: int = state["total_chunks"]
         received: List[int] = state["received_chunks"]
         if len(received) != total_chunks:
-            missing = [i for i in range(total_chunks) if i not in received]
+            received_set = set(received)
+            missing = [i for i in range(total_chunks) if i not in received_set]
             raise HTTPException(
                 status_code=400,
                 detail=f"Upload incomplete. Missing chunks: {missing}",
