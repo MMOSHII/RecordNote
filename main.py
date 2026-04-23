@@ -27,6 +27,7 @@ from typing import Optional, Dict, Any, List, Literal
 
 import urllib.request
 import urllib.error
+import hashlib
 
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.responses import JSONResponse, FileResponse
@@ -420,7 +421,6 @@ def _fire_webhook(url: str, payload: Dict[str, Any]) -> None:
             "User-Agent": "RecordNote-Webhook/1.0",
         }
         if _WEBHOOK_SECRET:
-            import hashlib
             sig = hmac.new(
                 _WEBHOOK_SECRET.encode("utf-8"), body, hashlib.sha256
             ).hexdigest()
@@ -869,7 +869,7 @@ async def transcribe_audio(
         denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
         noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
         audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
-        elapsed_convert = round(time.monotonic() - t_convert, 2)
+        convert_seconds = round(time.monotonic() - t_convert, 2)
 
         json_name = _safe_join(job_dir, f"{safe_stem}.json")
         txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
@@ -879,11 +879,11 @@ async def transcribe_audio(
         t_transcribe = time.monotonic()
         diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
         json_to_txt(json_name, txt_name)
-        elapsed_transcribe = round(time.monotonic() - t_transcribe, 2)
+        transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
 
         elapsed: Dict[str, float] = {
-            "convert_seconds": elapsed_convert,
-            "transcribe_seconds": elapsed_transcribe,
+            "convert_seconds": convert_seconds,
+            "transcribe_seconds": transcribe_seconds,
         }
 
         manifest: Dict[str, Any] = {
@@ -1179,7 +1179,7 @@ async def upload_complete(
 
         # Clean up the staging directory now that chunks are assembled
         shutil.rmtree(upload_directory, ignore_errors=True)
-        elapsed_assemble = round(time.monotonic() - t_assemble, 2)
+        assemble_seconds = round(time.monotonic() - t_assemble, 2)
 
         # Convert to 16 kHz mono WAV
         t_convert = time.monotonic()
@@ -1194,7 +1194,7 @@ async def upload_complete(
         denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
         noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
         audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
-        elapsed_convert = round(time.monotonic() - t_convert, 2)
+        convert_seconds = round(time.monotonic() - t_convert, 2)
 
         json_name = _safe_join(job_dir, f"{safe_stem}.json")
         txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
@@ -1203,12 +1203,12 @@ async def upload_complete(
         t_transcribe = time.monotonic()
         diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
         json_to_txt(json_name, txt_name)
-        elapsed_transcribe = round(time.monotonic() - t_transcribe, 2)
+        transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
 
         elapsed: Dict[str, float] = {
-            "assemble_seconds": elapsed_assemble,
-            "convert_seconds": elapsed_convert,
-            "transcribe_seconds": elapsed_transcribe,
+            "assemble_seconds": assemble_seconds,
+            "convert_seconds": convert_seconds,
+            "transcribe_seconds": transcribe_seconds,
         }
 
         manifest: Dict[str, Any] = {
