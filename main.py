@@ -16,6 +16,7 @@ import os
 import time
 import json
 import hmac
+import uuid
 import shutil
 import traceback
 import contextlib
@@ -41,6 +42,10 @@ BASE_DIR = "Data"
 SPEECH_BAND_LOW_HZ = 80
 SPEECH_BAND_HIGH_HZ = 7800
 NOISE_FLOOR_DB = -25
+
+# Chunked-upload constants
+_UPLOADS_SUBDIR = "_uploads"      # staging folder inside user data root
+_MAX_UPLOAD_CHUNKS = 10_000       # safety cap on number of chunks per session
 
 # Files produced per job folder:
 #   <base>.wav
@@ -286,6 +291,29 @@ def _write_manifest(job_dir: str, manifest: Dict[str, Any]) -> None:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
 
+# =========================================================
+# CHUNKED-UPLOAD STATE HELPERS
+# =========================================================
+
+def _upload_dir(user_id: str, upload_id: str) -> str:
+    """Return the staging directory for a chunked upload session."""
+    safe_uid = _sanitize_name(upload_id, "upload_id")
+    return _safe_join(BASE_DIR, user_id, _UPLOADS_SUBDIR, safe_uid)
+
+
+def _read_upload_state(upload_directory: str) -> Dict[str, Any]:
+    p = os.path.join(upload_directory, "upload_state.json")
+    if not os.path.exists(p):
+        raise HTTPException(status_code=404, detail="Upload session not found.")
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_upload_state(upload_directory: str, state: Dict[str, Any]) -> None:
+    with open(os.path.join(upload_directory, "upload_state.json"), "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+
 def _escape_html(text: str) -> str:
     """Minimal HTML escaping for user-controlled content embedded in HTML."""
     return (
@@ -363,6 +391,20 @@ class TranslateRequest(BaseModel):
     # Defaults to facebook/nllb-200-distilled-600M when not specified.
     ct2_model: Optional[str] = None
     files: Optional[List[Literal["json", "txt", "summary_txt"]]] = None
+
+
+class ChunkedUploadInitRequest(BaseModel):
+    google_token: str
+    filename: str
+    total_chunks: int
+    file_size: Optional[int] = None
+    transcribe_lang: Optional[str] = None
+
+
+class ChunkedUploadCompleteRequest(BaseModel):
+    google_token: str
+    upload_id: str
+    transcribe_lang: Optional[str] = None
 
 
 # ---- auth request models --------------------------------
@@ -664,8 +706,293 @@ async def transcribe_audio(
 
 
 # =========================================================
-# API: TRANSLATE
+# API: CHUNKED UPLOAD – INIT
 # =========================================================
+
+@app.post("/api/v1/upload/init")
+async def upload_init(req: ChunkedUploadInitRequest):
+    """
+    Initialize a chunked upload session.
+
+    Returns an ``upload_id`` and the list of already-received chunks (always
+    empty for a new session).  The client should split the file into
+    ``total_chunks`` equal-sized pieces and upload each one via
+    ``POST /api/v1/upload/chunk``.  Use ``GET /api/v1/upload/status/{upload_id}``
+    to discover which chunks are still missing after an interruption.
+    """
+    try:
+        user_id = _resolve_user(req.google_token)
+
+        if req.total_chunks < 1 or req.total_chunks > _MAX_UPLOAD_CHUNKS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"total_chunks must be between 1 and {_MAX_UPLOAD_CHUNKS}.",
+            )
+
+        orig_filename = req.filename or "recording"
+        orig_suffix = _safe_file_suffix(orig_filename)
+        original_stem = os.path.splitext(orig_filename)[0]
+        safe_stem = (
+            "".join(c if c.isalnum() or c in "-_" else "_" for c in original_stem)
+            .strip("_")
+            or "recording"
+        )
+
+        upload_id = f"up_{uuid.uuid4().hex}"
+        upload_directory = _safe_join(BASE_DIR, user_id, _UPLOADS_SUBDIR, upload_id)
+        os.makedirs(upload_directory, exist_ok=True)
+
+        state: Dict[str, Any] = {
+            "upload_id": upload_id,
+            "user_id": user_id,
+            "original_filename": orig_filename,
+            "safe_stem": safe_stem,
+            "orig_suffix": orig_suffix,
+            "total_chunks": req.total_chunks,
+            "file_size": req.file_size,
+            "transcribe_lang": req.transcribe_lang,
+            "received_chunks": [],
+            "created_at": _now_iso(),
+        }
+        _write_upload_state(upload_directory, state)
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "upload_id": upload_id,
+                "total_chunks": req.total_chunks,
+                "received_chunks": [],
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# API: CHUNKED UPLOAD – UPLOAD CHUNK
+# =========================================================
+
+@app.post("/api/v1/upload/chunk")
+async def upload_chunk(
+    file: UploadFile = File(...),
+    google_token: str = Form(...),
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+):
+    """
+    Upload a single chunk for an existing upload session.
+
+    Chunks are identified by their zero-based ``chunk_index``.  Re-uploading
+    the same ``chunk_index`` is idempotent and can be used to recover from a
+    failed or incomplete chunk transfer – the server will simply overwrite the
+    previously stored data and return the current progress.
+    """
+    try:
+        user_id = _resolve_user(google_token)
+        upload_directory = _upload_dir(user_id, upload_id)
+        state = _read_upload_state(upload_directory)
+
+        if state.get("user_id") != user_id:
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        total_chunks: int = state["total_chunks"]
+        if chunk_index < 0 or chunk_index >= total_chunks:
+            raise HTTPException(
+                status_code=400,
+                detail=f"chunk_index must be between 0 and {total_chunks - 1}.",
+            )
+
+        # Save the chunk; overwrite if already present (idempotent retry)
+        chunk_filename = f"chunk_{chunk_index:06d}.bin"
+        chunk_path = _safe_join(upload_directory, chunk_filename)
+        with open(chunk_path, "wb") as f_out:
+            shutil.copyfileobj(file.file, f_out)
+
+        # Update received_chunks list
+        received: List[int] = state["received_chunks"]
+        if chunk_index not in received:
+            received.append(chunk_index)
+            received.sort()
+            state["received_chunks"] = received
+            _write_upload_state(upload_directory, state)
+
+        all_received = len(received) == total_chunks
+        return JSONResponse(
+            status_code=200,
+            content={
+                "upload_id": upload_id,
+                "chunk_index": chunk_index,
+                "total_chunks": total_chunks,
+                "received_chunks": received,
+                "complete": all_received,
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# API: CHUNKED UPLOAD – STATUS
+# =========================================================
+
+@app.get("/api/v1/upload/status/{upload_id}")
+async def upload_status(upload_id: str, google_token: str):
+    """
+    Return the current status of a chunked upload session.
+
+    Clients can call this endpoint after a network interruption to find out
+    which chunks still need to be (re-)sent before calling
+    ``POST /api/v1/upload/complete``.
+    """
+    try:
+        user_id = _resolve_user(google_token)
+        upload_directory = _upload_dir(user_id, upload_id)
+        state = _read_upload_state(upload_directory)
+
+        if state.get("user_id") != user_id:
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        total_chunks: int = state["total_chunks"]
+        received: List[int] = state["received_chunks"]
+        missing = [i for i in range(total_chunks) if i not in received]
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "upload_id": upload_id,
+                "total_chunks": total_chunks,
+                "received_chunks": received,
+                "missing_chunks": missing,
+                "complete": len(missing) == 0,
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# API: CHUNKED UPLOAD – COMPLETE (assemble + transcribe)
+# =========================================================
+
+@app.post("/api/v1/upload/complete")
+async def upload_complete(req: ChunkedUploadCompleteRequest):
+    """
+    Assemble all uploaded chunks and start transcription.
+
+    All chunks must have been uploaded before calling this endpoint.  On
+    success the upload staging directory is removed and the response is
+    identical to the regular ``POST /api/v1/transcribe`` response, containing
+    ``folder_name`` and ``file_name`` which can be used for subsequent
+    summarize / visualize / translate requests.
+    """
+    try:
+        user_id = _resolve_user(req.google_token)
+        upload_directory = _upload_dir(user_id, req.upload_id)
+        state = _read_upload_state(upload_directory)
+
+        if state.get("user_id") != user_id:
+            raise HTTPException(status_code=403, detail="Access denied.")
+
+        total_chunks: int = state["total_chunks"]
+        received: List[int] = state["received_chunks"]
+        if len(received) != total_chunks:
+            missing = [i for i in range(total_chunks) if i not in received]
+            raise HTTPException(
+                status_code=400,
+                detail=f"Upload incomplete. Missing chunks: {missing}",
+            )
+
+        safe_stem: str = state["safe_stem"]
+        orig_suffix: str = state["orig_suffix"]
+        transcribe_lang: Optional[str] = req.transcribe_lang or state.get("transcribe_lang")
+
+        folder_name = f"{safe_stem}_{int(time.time())}"
+        job_dir = _safe_join(BASE_DIR, user_id, folder_name)
+        os.makedirs(job_dir, exist_ok=True)
+
+        # Assemble ordered chunks into a single temporary file
+        tmp_path = _safe_join(job_dir, f"_upload{orig_suffix}")
+        with open(tmp_path, "wb") as out_f:
+            for idx in range(total_chunks):
+                chunk_path = _safe_join(upload_directory, f"chunk_{idx:06d}.bin")
+                if not os.path.exists(chunk_path):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Chunk file missing for index {idx}.",
+                    )
+                with open(chunk_path, "rb") as in_f:
+                    shutil.copyfileobj(in_f, out_f)
+
+        # Clean up the staging directory now that chunks are assembled
+        shutil.rmtree(upload_directory, ignore_errors=True)
+
+        # Convert to 16 kHz mono WAV
+        wav_name = f"{safe_stem}.wav"
+        wav_path = _safe_join(job_dir, wav_name)
+        ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
+            overwrite_output=True, quiet=True
+        )
+        os.remove(tmp_path)
+
+        denoised_wav_name = f"{safe_stem}_denoised.wav"
+        denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
+        noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
+        audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
+
+        json_name = _safe_join(job_dir, f"{safe_stem}.json")
+        txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
+
+        print(f"\n[INFO] Transcribing {safe_stem} (chunked upload)...")
+        diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
+        json_to_txt(json_name, txt_name)
+
+        manifest: Dict[str, Any] = {
+            "folder_name": folder_name,
+            "file_name": safe_stem,
+            "user_id": user_id,
+            "created_at": _now_iso(),
+            "updated_at": _now_iso(),
+            "status": {
+                "transcribe": "done",
+                "summarize": "pending",
+                "visualize": "pending",
+                "translate": "pending",
+            },
+            "files": {
+                "audio": wav_name,
+                "audio_denoised": denoised_wav_name if noise_reduction_applied else None,
+                "transcript_txt": os.path.basename(txt_name),
+                "transcript_json": os.path.basename(json_name),
+            },
+            "audio_processing": {
+                "noise_reduction_applied": noise_reduction_applied,
+                "transcription_source": os.path.basename(audio_for_transcription),
+            },
+        }
+        _write_manifest(job_dir, manifest)
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "message": "Transcription complete",
+                "folder_name": folder_name,
+                "file_name": safe_stem,
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 @app.post("/api/v1/translate")
 async def translate_outputs(req: TranslateRequest):
     """
