@@ -25,7 +25,10 @@ import ffmpeg
 from dotenv import load_dotenv
 from typing import Optional, Dict, Any, List, Literal
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header
+import urllib.request
+import urllib.error
+
+from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, field_validator
@@ -46,6 +49,35 @@ NOISE_FLOOR_DB = -25
 # Chunked-upload constants
 _UPLOADS_SUBDIR = "_uploads"      # staging folder inside user data root
 _MAX_UPLOAD_CHUNKS = 10_000       # safety cap on number of chunks per session
+
+# ── Webhook ─────────────────────────────────────────────────────────────────
+# Optional HMAC secret for signing outbound webhook payloads.
+# Set WEBHOOK_SECRET in .env to enable the X-RecordNote-Signature header.
+_WEBHOOK_SECRET: Optional[str] = os.getenv("WEBHOOK_SECRET")
+
+# ── Processing-time estimate rates ──────────────────────────────────────────
+# Values are expressed as "compute seconds per audio-minute" unless otherwise
+# noted.  They represent conservative CPU-class baselines and can be tuned by
+# overriding the corresponding ESTIMATE_* environment variables.
+_ESTIMATE_RATES: Dict[str, float] = {
+    # Transcription (faster-whisper, CPU, incl. diarization)
+    "transcribe_sec_per_audio_min": float(os.getenv("ESTIMATE_TRANSCRIBE_RATE", "90")),
+    "transcribe_min_sec":           float(os.getenv("ESTIMATE_TRANSCRIBE_MIN",  "10")),
+    # Noise-reduction pass (ffmpeg afftdn – fast)
+    "denoise_sec_per_audio_min":    float(os.getenv("ESTIMATE_DENOISE_RATE",    "3")),
+    # Summarization – local (ollama) vs. cloud provider
+    "summarize_ollama_sec_per_audio_min": float(os.getenv("ESTIMATE_SUMMARIZE_OLLAMA_RATE", "30")),
+    "summarize_cloud_sec_per_audio_min":  float(os.getenv("ESTIMATE_SUMMARIZE_CLOUD_RATE",  "10")),
+    "summarize_min_sec":                  float(os.getenv("ESTIMATE_SUMMARIZE_MIN",          "5")),
+    # Visualization (matplotlib timeline – fast, mostly I/O-bound)
+    "visualize_fixed_sec":          float(os.getenv("ESTIMATE_VISUALIZE_FIXED", "5")),
+    "visualize_sec_per_audio_min":  float(os.getenv("ESTIMATE_VISUALIZE_RATE",  "1")),
+    # Translation (CTranslate2 NLLB)
+    "translate_sec_per_audio_min":  float(os.getenv("ESTIMATE_TRANSLATE_RATE",  "15")),
+    "translate_min_sec":            float(os.getenv("ESTIMATE_TRANSLATE_MIN",    "3")),
+}
+
+_CLOUD_PROVIDERS = {"openai", "anthropic", "groq", "google", "gemini"}
 
 # Files produced per job folder:
 #   <base>.wav
@@ -314,6 +346,93 @@ def _write_upload_state(upload_directory: str, state: Dict[str, Any]) -> None:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+# =========================================================
+# PROCESSING-TIME ESTIMATE HELPERS
+# =========================================================
+
+def _format_duration(seconds: float) -> str:
+    """Return a human-readable duration string, e.g. '~2 min 30 sec'."""
+    seconds = max(0.0, seconds)
+    if seconds < 60:
+        return f"~{int(seconds)} sec"
+    minutes = int(seconds // 60)
+    secs = int(seconds % 60)
+    if secs == 0:
+        return f"~{minutes} min"
+    return f"~{minutes} min {secs} sec"
+
+
+def _estimate_step_seconds(
+    step: str,
+    audio_duration_min: float,
+    provider: str = "ollama",
+) -> float:
+    """
+    Return an estimated processing time in seconds for a single pipeline step.
+
+    Parameters
+    ----------
+    step : str
+        One of ``transcribe``, ``summarize``, ``visualize``, ``translate``.
+    audio_duration_min : float
+        Duration of the audio file in minutes.
+    provider : str
+        LLM provider name; affects the summarize estimate.
+    """
+    r = _ESTIMATE_RATES
+    if step == "transcribe":
+        raw = r["transcribe_sec_per_audio_min"] * audio_duration_min
+        raw += r["denoise_sec_per_audio_min"] * audio_duration_min
+        return max(r["transcribe_min_sec"], raw)
+    if step == "summarize":
+        rate_key = (
+            "summarize_cloud_sec_per_audio_min"
+            if provider.lower() in _CLOUD_PROVIDERS
+            else "summarize_ollama_sec_per_audio_min"
+        )
+        raw = r[rate_key] * audio_duration_min
+        return max(r["summarize_min_sec"], raw)
+    if step == "visualize":
+        return r["visualize_fixed_sec"] + r["visualize_sec_per_audio_min"] * audio_duration_min
+    if step == "translate":
+        raw = r["translate_sec_per_audio_min"] * audio_duration_min
+        return max(r["translate_min_sec"], raw)
+    return 0.0
+
+
+# =========================================================
+# WEBHOOK HELPER
+# =========================================================
+
+def _fire_webhook(url: str, payload: Dict[str, Any]) -> None:
+    """
+    POST *payload* as JSON to *url*.
+
+    This is a best-effort, fire-and-forget call.  Errors are logged to stdout
+    but never propagated to the caller.  When WEBHOOK_SECRET is set the
+    request includes an ``X-RecordNote-Signature: sha256=<hex>`` header so
+    consumers can verify authenticity.
+    """
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "User-Agent": "RecordNote-Webhook/1.0",
+        }
+        if _WEBHOOK_SECRET:
+            import hashlib
+            sig = hmac.new(
+                _WEBHOOK_SECRET.encode("utf-8"), body, hashlib.sha256
+            ).hexdigest()
+            headers["X-RecordNote-Signature"] = f"sha256={sig}"
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception:
+        traceback.print_exc()
+        print(f"[WEBHOOK] WARNING: failed to deliver webhook to {url}", flush=True)
+
+
 def _escape_html(text: str) -> str:
     """Minimal HTML escaping for user-controlled content embedded in HTML."""
     return (
@@ -405,6 +524,7 @@ class ChunkedUploadCompleteRequest(BaseModel):
     google_token: str
     upload_id: str
     transcribe_lang: Optional[str] = None
+    webhook_url: Optional[str] = None
 
 
 # ---- auth request models --------------------------------
@@ -469,6 +589,93 @@ class ChangePasswordRequest(BaseModel):
 @app.get("/api/v1/health")
 async def health():
     return {"status": "ok"}
+
+
+# =========================================================
+# API: PROCESSING-TIME ESTIMATE
+# =========================================================
+
+_ALL_STEPS = ["transcribe", "summarize", "visualize", "translate"]
+
+
+@app.get("/api/v1/estimate")
+async def estimate_processing(
+    google_token: str,
+    audio_duration_seconds: float,
+    steps: str = "transcribe,summarize,visualize,translate",
+    provider: str = "ollama",
+):
+    """
+    Return estimated processing times for one or more pipeline steps.
+
+    Query parameters
+    ----------------
+    audio_duration_seconds : float
+        Duration of the audio file in seconds.
+    steps : str
+        Comma-separated list of steps to estimate.
+        Allowed values: ``transcribe``, ``summarize``, ``visualize``,
+        ``translate``.  Defaults to all four steps.
+    provider : str
+        LLM provider name used to tune the summarize estimate.
+        ``ollama`` (default) assumes a local model; any cloud provider name
+        (``openai``, ``anthropic``, ``groq``, ``google``, ``gemini``) uses the
+        faster cloud rate.
+
+    Response
+    --------
+    A JSON object with per-step and total estimates:
+
+    .. code-block:: json
+
+        {
+          "audio_duration_seconds": 120.0,
+          "steps": {
+            "transcribe": { "estimate_seconds": 186.0, "estimate_human": "~3 min 6 sec" },
+            "summarize":  { "estimate_seconds": 65.0,  "estimate_human": "~1 min 5 sec" },
+            ...
+          },
+          "total_estimate_seconds": 261.0,
+          "total_estimate_human": "~4 min 21 sec"
+        }
+    """
+    _resolve_user(google_token)
+
+    if audio_duration_seconds <= 0:
+        raise HTTPException(status_code=400, detail="audio_duration_seconds must be positive.")
+
+    requested = [s.strip().lower() for s in steps.split(",") if s.strip()]
+    invalid = [s for s in requested if s not in _ALL_STEPS]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown step(s): {invalid}. Allowed: {_ALL_STEPS}",
+        )
+    if not requested:
+        raise HTTPException(status_code=400, detail="steps must not be empty.")
+
+    audio_duration_min = audio_duration_seconds / 60.0
+    step_estimates: Dict[str, Any] = {}
+    total_seconds = 0.0
+
+    for step in requested:
+        est = _estimate_step_seconds(step, audio_duration_min, provider)
+        step_estimates[step] = {
+            "estimate_seconds": round(est, 1),
+            "estimate_human": _format_duration(est),
+        }
+        total_seconds += est
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "audio_duration_seconds": audio_duration_seconds,
+            "provider": provider,
+            "steps": step_estimates,
+            "total_estimate_seconds": round(total_seconds, 1),
+            "total_estimate_human": _format_duration(total_seconds),
+        },
+    )
 
 
 # =========================================================
@@ -615,13 +822,18 @@ from utils.translate import resolve_flores200
 
 @app.post("/api/v1/transcribe")
 async def transcribe_audio(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     google_token: str = Form(...),
     transcribe_lang: str = Form(None),
+    webhook_url: Optional[str] = Form(None),
 ):
     """
     Creates a new job folder: Data/<user_id>/<safe_name>_<timestamp>/
     Produces <base>.wav, <base>.json, <base>.txt and manifest.json.
+
+    If ``webhook_url`` is provided the server fires a POST request to that URL
+    once transcription is complete (see webhook payload documentation).
     """
     try:
         user_id = _resolve_user(google_token)
@@ -645,6 +857,7 @@ async def transcribe_audio(
             shutil.copyfileobj(file.file, f_out)
 
         # Convert to 16 kHz mono WAV
+        t_convert = time.monotonic()
         wav_name = f"{safe_stem}.wav"
         wav_path = _safe_join(job_dir, wav_name)
         ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
@@ -656,14 +869,22 @@ async def transcribe_audio(
         denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
         noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
         audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
+        elapsed_convert = round(time.monotonic() - t_convert, 2)
 
         json_name = _safe_join(job_dir, f"{safe_stem}.json")
         txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
 
         # Transcribe + diarize
         print(f"\n[INFO] Transcribing {safe_stem}...")
+        t_transcribe = time.monotonic()
         diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
         json_to_txt(json_name, txt_name)
+        elapsed_transcribe = round(time.monotonic() - t_transcribe, 2)
+
+        elapsed: Dict[str, float] = {
+            "convert_seconds": elapsed_convert,
+            "transcribe_seconds": elapsed_transcribe,
+        }
 
         manifest: Dict[str, Any] = {
             "folder_name": folder_name,
@@ -687,8 +908,22 @@ async def transcribe_audio(
                 "noise_reduction_applied": noise_reduction_applied,
                 "transcription_source": os.path.basename(audio_for_transcription),
             },
+            "elapsed": elapsed,
         }
         _write_manifest(job_dir, manifest)
+
+        if webhook_url:
+            background_tasks.add_task(
+                _fire_webhook,
+                webhook_url,
+                {
+                    "event": "transcribe_complete",
+                    "folder_name": folder_name,
+                    "file_name": safe_stem,
+                    "elapsed": elapsed,
+                    "manifest": manifest,
+                },
+            )
 
         return JSONResponse(
             status_code=200,
@@ -696,6 +931,7 @@ async def transcribe_audio(
                 "message": "Transcription complete",
                 "folder_name": folder_name,
                 "file_name": safe_stem,
+                "elapsed": elapsed,
             },
         )
     except HTTPException:
@@ -885,7 +1121,10 @@ async def upload_status(upload_id: str, google_token: str):
 # =========================================================
 
 @app.post("/api/v1/upload/complete")
-async def upload_complete(req: ChunkedUploadCompleteRequest):
+async def upload_complete(
+    req: ChunkedUploadCompleteRequest,
+    background_tasks: BackgroundTasks,
+):
     """
     Assemble all uploaded chunks and start transcription.
 
@@ -894,6 +1133,9 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
     identical to the regular ``POST /api/v1/transcribe`` response, containing
     ``folder_name`` and ``file_name`` which can be used for subsequent
     summarize / visualize / translate requests.
+
+    If ``webhook_url`` is set in the request body, a POST notification is sent
+    to that URL once transcription is complete.
     """
     try:
         user_id = _resolve_user(req.google_token)
@@ -922,6 +1164,7 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
         os.makedirs(job_dir, exist_ok=True)
 
         # Assemble ordered chunks into a single temporary file
+        t_assemble = time.monotonic()
         tmp_path = _safe_join(job_dir, f"_upload{orig_suffix}")
         with open(tmp_path, "wb") as out_f:
             for idx in range(total_chunks):
@@ -936,8 +1179,10 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
 
         # Clean up the staging directory now that chunks are assembled
         shutil.rmtree(upload_directory, ignore_errors=True)
+        elapsed_assemble = round(time.monotonic() - t_assemble, 2)
 
         # Convert to 16 kHz mono WAV
+        t_convert = time.monotonic()
         wav_name = f"{safe_stem}.wav"
         wav_path = _safe_join(job_dir, wav_name)
         ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
@@ -949,13 +1194,22 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
         denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
         noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
         audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
+        elapsed_convert = round(time.monotonic() - t_convert, 2)
 
         json_name = _safe_join(job_dir, f"{safe_stem}.json")
         txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
 
         print(f"\n[INFO] Transcribing {safe_stem} (chunked upload)...")
+        t_transcribe = time.monotonic()
         diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
         json_to_txt(json_name, txt_name)
+        elapsed_transcribe = round(time.monotonic() - t_transcribe, 2)
+
+        elapsed: Dict[str, float] = {
+            "assemble_seconds": elapsed_assemble,
+            "convert_seconds": elapsed_convert,
+            "transcribe_seconds": elapsed_transcribe,
+        }
 
         manifest: Dict[str, Any] = {
             "folder_name": folder_name,
@@ -979,8 +1233,22 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
                 "noise_reduction_applied": noise_reduction_applied,
                 "transcription_source": os.path.basename(audio_for_transcription),
             },
+            "elapsed": elapsed,
         }
         _write_manifest(job_dir, manifest)
+
+        if req.webhook_url:
+            background_tasks.add_task(
+                _fire_webhook,
+                req.webhook_url,
+                {
+                    "event": "transcribe_complete",
+                    "folder_name": folder_name,
+                    "file_name": safe_stem,
+                    "elapsed": elapsed,
+                    "manifest": manifest,
+                },
+            )
 
         return JSONResponse(
             status_code=200,
@@ -988,6 +1256,7 @@ async def upload_complete(req: ChunkedUploadCompleteRequest):
                 "message": "Transcription complete",
                 "folder_name": folder_name,
                 "file_name": safe_stem,
+                "elapsed": elapsed,
             },
         )
     except HTTPException:
