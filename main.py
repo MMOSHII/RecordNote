@@ -618,9 +618,9 @@ async def estimate_processing(
         ``translate``.  Defaults to all four steps.
     provider : str
         LLM provider name used to tune the summarize estimate.
-        ``ollama`` (default) assumes a local model; any cloud provider name
-        (``openai``, ``anthropic``, ``groq``, ``google``, ``gemini``) uses the
-        faster cloud rate.
+        ``ollama`` and ``llama_cpp`` (default group) assume a local model; any
+        cloud provider name (``openai``, ``anthropic``, ``groq``, ``google``,
+        ``gemini``) uses the faster cloud rate.
 
     Response
     --------
