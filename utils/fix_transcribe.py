@@ -205,7 +205,7 @@ if __name__ == "__main__":
         "-m",
         default=DEFAULT_MODEL,
         help=(
-            "Model name or path. For ollama: model tag (e.g. llama3.1:8b). "
+            "Model name or path. For ollama: model tag (e.g. llama3.1:8B). "
             "For llama_cpp: path to a .gguf file "
             "(can also be set via LLAMA_CPP_MODEL_PATH). "
             f"(default: {DEFAULT_MODEL})"
