@@ -45,7 +45,13 @@ from typing import Any, Dict, List, Optional, Tuple
 # ─────────────────────────────────────────────────────────────────────────────
 # Terminal colour helpers (gracefully disabled on Windows / dumb terminals)
 # ─────────────────────────────────────────────────────────────────────────────
-_USE_COLOR = sys.stdout.isatty() and platform.system() != "Windows"
+_USE_COLOR = sys.stdout.isatty() and os.getenv("TERM") != "dumb" and (
+    platform.system() != "Windows"
+    # Modern Windows terminals (Windows Terminal, PowerShell 7+) support ANSI.
+    or os.getenv("WT_SESSION") is not None        # Windows Terminal
+    or os.getenv("TERM_PROGRAM") == "vscode"      # VS Code terminal
+    or int(os.getenv("ANSICON", "0")) > 0         # ANSICON wrapper
+)
 
 
 def _c(code: str, text: str) -> str:
@@ -157,7 +163,7 @@ GGUF_MODELS: Dict[str, Dict[str, Any]] = {
         "description": "Phi 3.5 Mini Instruct Q4_K_M (~2.2 GB) — very efficient",
         "vram_gb":     3.0,
     },
-    "gemma3-4b-instruct": {
+    "gemma-3-4b-instruct": {
         "repo":        "bartowski/gemma-3-4b-it-GGUF",
         "filename":    "gemma-3-4b-it-Q4_K_M.gguf",
         "description": "Gemma 3 4B Instruct Q4_K_M (~2.5 GB) — Google's model",
