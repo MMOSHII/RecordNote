@@ -1,9 +1,14 @@
 import json
+import os
+import argparse
 from typing import Any, Dict, List
 
-import ollama
+from utils.summarize_conv import make_provider, LLMProvider
 
-MODEL = "llama3.1:8B"
+# ── Default runtime settings ──────────────────────────────────────────────────
+# The provider and model can be overridden via CLI flags or environment variables.
+DEFAULT_PROVIDER = os.getenv("FIX_TRANSCRIBE_PROVIDER", "ollama")
+DEFAULT_MODEL = os.getenv("FIX_TRANSCRIBE_MODEL", "llama3.1:8B")
 INPUT_FILE = "output/tester.json"
 OUTPUT_FILE = "output/tester-corrected.json"
 
@@ -80,20 +85,12 @@ INPUT JSON:
 """
 
 
-def model_exists(model_name: str) -> bool:
-    models = ollama.list()
-    for m in models.get("models", []):
-        if m.get("model") == model_name:
-            return True
-    return False
-
-
-def ensure_model(model_name: str) -> None:
-    if not model_exists(model_name):
-        print(f"Downloading {model_name} ...")
-        ollama.pull(model_name)
-    else:
-        print(f"{model_name} already installed")
+def ask_llm(llm: LLMProvider, payload: Dict[str, Any]) -> Dict[str, Any] | None:
+    prompt = PROMPT_TEMPLATE.format(
+        input_json=json.dumps(payload, ensure_ascii=False, indent=2)
+    )
+    response_text = llm.ask(prompt)
+    return _extract_json_object(response_text)
 
 
 def _extract_json_object(text: str) -> Dict[str, Any] | None:
@@ -178,21 +175,6 @@ def _build_segment_payload(
     return payload
 
 
-def ask_ollama(payload: Dict[str, Any]) -> Dict[str, Any] | None:
-    prompt = PROMPT_TEMPLATE.format(
-        input_json=json.dumps(payload, ensure_ascii=False, indent=2)
-    )
-    response = ollama.generate(
-        model=MODEL,
-        prompt=prompt,
-        options={
-            "temperature": 0.0,
-            "top_p": 0.1,
-        },
-    )
-    return _extract_json_object(response["response"])
-
-
 def _pick_corrected_text(result: Dict[str, Any] | None, original: str) -> str:
     if not result:
         return original
@@ -203,19 +185,51 @@ def _pick_corrected_text(result: Dict[str, Any] | None, original: str) -> str:
 
 
 if __name__ == "__main__":
-    ensure_model(MODEL)
+    parser = argparse.ArgumentParser(
+        description="Context-aware transcript correction — multi-provider LLM"
+    )
+    parser.add_argument("--input", "-i", default=INPUT_FILE, help="Input JSON transcript")
+    parser.add_argument("--output", "-o", default=OUTPUT_FILE, help="Output JSON path")
+    parser.add_argument(
+        "--provider",
+        "-p",
+        default=DEFAULT_PROVIDER,
+        help=(
+            "LLM provider to use for correction. "
+            "Examples: ollama, llama_cpp, openai. "
+            f"(default: {DEFAULT_PROVIDER})"
+        ),
+    )
+    parser.add_argument(
+        "--model",
+        "-m",
+        default=DEFAULT_MODEL,
+        help=(
+            "Model name or path. For ollama: model tag (e.g. llama3.1:8B). "
+            "For llama_cpp: path to a .gguf file "
+            "(can also be set via LLAMA_CPP_MODEL_PATH). "
+            f"(default: {DEFAULT_MODEL})"
+        ),
+    )
+    parser.add_argument("--api-key", "-k", default=None, help="API key (or use env var)")
+    args = parser.parse_args()
 
-    with open(INPUT_FILE, "r", encoding="utf-8") as f:
+    llm = make_provider(args.provider, model=args.model, api_key=args.api_key)
+
+    with open(args.input, "r", encoding="utf-8") as f:
         transcript: List[Dict[str, Any]] = json.load(f)
 
     corrected: List[Dict[str, Any]] = []
     memory = _build_memory(transcript)
 
-    print("Starting context-aware transcript correction...")
+    print(
+        f"Starting context-aware transcript correction "
+        f"(provider={args.provider}, model={args.model})..."
+    )
     for i, seg in enumerate(transcript):
         original_text = seg.get("text", "")
         payload = _build_segment_payload(transcript, i, memory)
-        result = ask_ollama(payload)
+        result = ask_llm(llm, payload)
         new_text = _pick_corrected_text(result, original_text)
 
         seg["text"] = new_text
@@ -231,7 +245,7 @@ if __name__ == "__main__":
         print(f"Corrected: {new_text}")
         print("-" * 40)
 
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump(corrected, f, indent=4, ensure_ascii=False)
 
-    print(f"Correction complete. Saved to {OUTPUT_FILE}")
+    print(f"Correction complete. Saved to {args.output}")
