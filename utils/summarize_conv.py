@@ -109,6 +109,59 @@ class GroqProvider(LLMProvider):
         return r.choices[0].message.content
 
 
+class LlamaCppProvider(LLMProvider):
+    """
+    Local inference via llama-cpp-python (GGUF models).
+
+    The model path is resolved in this order:
+      1. The ``model`` argument passed to the constructor.
+      2. The ``LLAMA_CPP_MODEL_PATH`` environment variable.
+
+    Additional tuning parameters are read from environment variables:
+      LLAMA_CPP_N_CTX         – context window size      (default: 4096)
+      LLAMA_CPP_N_GPU_LAYERS  – layers offloaded to GPU  (default: 0 = CPU only)
+      LLAMA_CPP_N_THREADS     – CPU threads to use       (default: auto)
+      LLAMA_CPP_CHAT_FORMAT   – chat template override   (default: auto-detect)
+
+    Example .env configuration::
+
+        LLAMA_CPP_MODEL_PATH=/models/qwen2.5-7b-instruct-q4_k_m.gguf
+        LLAMA_CPP_N_CTX=8192
+        LLAMA_CPP_N_GPU_LAYERS=35
+    """
+
+    def __init__(self, model: str = "", **kwargs):
+        from llama_cpp import Llama
+
+        model_path = model or os.getenv("LLAMA_CPP_MODEL_PATH", "")
+        if not model_path:
+            raise ValueError(
+                "LlamaCppProvider requires a model path. "
+                "Pass model='path/to/model.gguf' or set LLAMA_CPP_MODEL_PATH."
+            )
+
+        n_ctx = int(os.getenv("LLAMA_CPP_N_CTX", "4096"))
+        n_gpu_layers = int(os.getenv("LLAMA_CPP_N_GPU_LAYERS", "0"))
+        raw_threads = os.getenv("LLAMA_CPP_N_THREADS", "0")
+        n_threads = int(raw_threads) if int(raw_threads) > 0 else None
+        chat_format = os.getenv("LLAMA_CPP_CHAT_FORMAT") or None
+
+        self._llm = Llama(
+            model_path=model_path,
+            n_ctx=n_ctx,
+            n_gpu_layers=n_gpu_layers,
+            **({"n_threads": n_threads} if n_threads else {}),
+            **({"chat_format": chat_format} if chat_format else {}),
+            verbose=False,
+        )
+
+    def ask(self, prompt: str) -> str:
+        output = self._llm.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}]
+        )
+        return output["choices"][0]["message"]["content"]
+
+
 # Provider registry — add new providers here
 PROVIDERS: dict[str, type[LLMProvider]] = {
     "ollama": OllamaProvider,
@@ -117,6 +170,8 @@ PROVIDERS: dict[str, type[LLMProvider]] = {
     "claude": ClaudeProvider,
     "gemini": GeminiProvider,
     "groq": GroqProvider,
+    "llama_cpp": LlamaCppProvider,
+    "llamacpp": LlamaCppProvider,  # alias
 }
 
 
