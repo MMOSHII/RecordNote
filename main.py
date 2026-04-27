@@ -32,7 +32,7 @@ import hashlib
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 import auth
 
@@ -589,7 +589,7 @@ class FlashcardsRequest(BaseModel):
     provider: str = "ollama"
     model: Optional[str] = None
     api_key: Optional[str] = None
-    count: int = 10
+    count: int = Field(default=10, ge=1, le=100)
 
 
 class ChatMessage(BaseModel):
@@ -601,7 +601,7 @@ class ChatRequest(BaseModel):
     google_token: str
     folder_name: str
     file_name: str
-    question: str
+    question: str = Field(min_length=1)
     provider: str = "ollama"
     model: Optional[str] = None
     api_key: Optional[str] = None
@@ -1584,9 +1584,6 @@ async def create_flashcards(req: FlashcardsRequest):
         folder_name = _sanitize_name(req.folder_name, "folder_name")
         file_name = _sanitize_name(req.file_name, "file_name")
 
-        if req.count < 1 or req.count > 100:
-            raise HTTPException(status_code=400, detail="count must be between 1 and 100.")
-
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         manifest = _read_manifest(job_dir)
 
@@ -1649,9 +1646,6 @@ async def chat(req: ChatRequest):
         user_id = _resolve_user(req.google_token)
         folder_name = _sanitize_name(req.folder_name, "folder_name")
         file_name = _sanitize_name(req.file_name, "file_name")
-
-        if not req.question.strip():
-            raise HTTPException(status_code=400, detail="question must not be empty.")
 
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
         _read_manifest(job_dir)  # validates job existence

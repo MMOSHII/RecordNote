@@ -64,9 +64,15 @@ Each flashcard must:
 Return ONLY a JSON array with no extra text, using this exact schema:
 [
   {{
-    "front": "<question or term>",
-    "back": "<answer or definition>",
+    "front": "<question>",
+    "back": "<answer>",
     "type": "qa",
+    "timestamp": "HH:MM:SS"
+  }},
+  {{
+    "front": "<term or concept>",
+    "back": "<definition or explanation>",
+    "type": "definition",
     "timestamp": "HH:MM:SS"
   }},
   ...
