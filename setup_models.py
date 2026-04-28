@@ -676,8 +676,9 @@ def print_summary(
         # The app reads MODEL_SIZE from its own source; remind the user.
         sizes = [Path(p).name.replace("faster-whisper-", "") for p in whisper_paths]
         size_str = " | ".join(sizes)
+        inner_text = f'MODEL_SIZE = "{sizes[0]}"'
         print(f"\n  {info('Whisper — edit MODEL_SIZE in utils/transcribe.py:')}")
-        print(f"      {_c('33', f'MODEL_SIZE = \"{sizes[0]}\"')}  {dim(f'# available: {size_str}')}")
+        print(f"      {_c('33', inner_text)}  {dim(f'# available: {size_str}')}")
 
     if ct2_paths:
         print(f"\n  {info('CTranslate2 — already auto-detected by utils/translate.py')}")

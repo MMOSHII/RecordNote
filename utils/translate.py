@@ -394,6 +394,62 @@ def translate_plain_text_file(
     out_path.write_text("".join(lines), encoding="utf-8")
 
 
+# def translate_json_transcript(
+#     input_path: str | Path,
+#     output_path: str | Path,
+#     translator: CTranslate2Translator,
+#     source_language: str,
+#     target_language: str,
+#     *,
+#     batch_size: int = CT2_BATCH_SIZE,
+# ) -> None:
+#     """Translate a JSON transcript preserving structure, timestamps, and speaker metadata.
+
+#     Both the top-level ``text`` field and nested ``whisper`` segment texts are
+#     translated.  All other fields are kept unchanged.
+#     """
+#     in_path = Path(input_path)
+#     out_path = Path(output_path)
+#     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+#     data: List[Dict[str, Any]] = json.loads(in_path.read_text(encoding="utf-8"))
+#     refs: List[Tuple[Dict[str, Any], str]] = []
+#     texts: List[str] = []
+
+#     for entry in data:
+#         text = entry.get("text")
+#         if isinstance(text, str) and text.strip():
+#             refs.append((entry, "text"))
+#             texts.append(text)
+#         whisper = entry.get("whisper")
+#         if isinstance(whisper, list):
+#             for w_seg in whisper:
+#                 if isinstance(w_seg, dict):
+#                     w_text = w_seg.get("text")
+#                     if isinstance(w_text, str) and w_text.strip():
+#                         refs.append((w_seg, "text"))
+#                         texts.append(w_text)
+
+#     if texts:
+#         translated = translator.translate_batch(
+#             texts,
+#             source_language,
+#             target_language,
+#             batch_size=batch_size,
+#         )
+#         if len(translated) != len(texts):
+#             raise ValueError(
+#                 f"Incomplete translation result for JSON transcript: "
+#                 f"expected {len(texts)} items but got {len(translated)}."
+#             )
+#         for (obj, key), translated_text in zip(refs, translated):
+#             obj[key] = translated_text
+
+#     out_path.write_text(
+#         json.dumps(data, ensure_ascii=False, indent=4),
+#         encoding="utf-8",
+#     )
+
 def translate_json_transcript(
     input_path: str | Path,
     output_path: str | Path,
@@ -410,43 +466,101 @@ def translate_json_transcript(
     """
     in_path = Path(input_path)
     out_path = Path(output_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     data: List[Dict[str, Any]] = json.loads(in_path.read_text(encoding="utf-8"))
-    refs: List[Tuple[Dict[str, Any], str]] = []
-    texts: List[str] = []
+    src_flores = resolve_flores200(source_language)
+    tgt_flores = resolve_flores200(target_language)
+    
+    tgt_short = target_language.lower()[:2] 
+
+    refs = []
+    texts_to_translate = []
 
     for entry in data:
-        text = entry.get("text")
-        if isinstance(text, str) and text.strip():
-            refs.append((entry, "text"))
-            texts.append(text)
-        whisper = entry.get("whisper")
-        if isinstance(whisper, list):
-            for w_seg in whisper:
-                if isinstance(w_seg, dict):
-                    w_text = w_seg.get("text")
-                    if isinstance(w_text, str) and w_text.strip():
-                        refs.append((w_seg, "text"))
-                        texts.append(w_text)
+        meta = entry.get("meta", {})
+        current_lang = meta.get("language", "")
+        
+        is_match = False
+        if current_lang:
+            try:
+                if resolve_flores200(current_lang) == src_flores:
+                    is_match = True
+            except ValueError:
+                pass
 
-    if texts:
-        translated = translator.translate_batch(
-            texts,
-            source_language,
-            target_language,
+        if is_match:
+            text = entry.get("text")
+            if text:
+                refs.append((entry, "text"))
+                texts_to_translate.append(text)
+            
+            whisper = entry.get("whisper", [])
+            for segment in whisper:
+                w_text = segment.get("text")
+                if w_text:
+                    refs.append((segment, "text"))
+                    texts_to_translate.append(w_text)
+            
+            meta["language"] = tgt_short
+
+    if texts_to_translate:
+        translated_results = translator.translate_batch(
+            texts_to_translate,
+            source_language=src_flores,
+            target_language=tgt_flores,
             batch_size=batch_size,
         )
-        if len(translated) != len(texts):
-            raise ValueError(
-                f"Incomplete translation result for JSON transcript: "
-                f"expected {len(texts)} items but got {len(translated)}."
-            )
-        for (obj, key), translated_text in zip(refs, translated):
+
+        for (obj, key), translated_text in zip(refs, translated_results):
             obj[key] = translated_text
 
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
         json.dumps(data, ensure_ascii=False, indent=4),
         encoding="utf-8",
     )
 
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Translate plain text or JSON transcripts using CTranslate2 and NLLB-200.")
+    parser.add_argument("input", help="Path to the input file (.txt or .json)")
+    parser.add_argument("output", help="Path to save the translated file")
+    parser.add_argument("--src", required=True, help="Source language (e.g., 'English', 'en', 'eng_Latn')")
+    parser.add_argument("--tgt", required=True, help="Target language (e.g., 'French', 'fr', 'fra_Latn')")
+    parser.add_argument("--device", default=DEFAULT_DEVICE, help="Device to use (cpu, cuda)")
+    parser.add_argument("--compute_type", default=DEFAULT_COMPUTE_TYPE, help="Quantization (int8, float16, etc.)")
+    parser.add_argument("--batch_size", type=int, default=CT2_BATCH_SIZE, help="Batch size for translation")
+
+    args = parser.parse_args()
+
+    # Initialize the translator via the singleton cache
+    try:
+        translator = get_translator(
+            device=args.device,
+            compute_type=args.compute_type
+        )
+
+        input_path = Path(args.input)
+        if not input_path.exists():
+            print(f"Error: Input file '{args.input}' not found.")
+            sys.exit(1)
+
+        # Determine file type and call the appropriate helper
+        if input_path.suffix.lower() == ".json":
+            print(f"Processing JSON transcript: {input_path.name}")
+            translate_json_transcript(
+                args.input, args.output, translator, args.src, args.tgt, batch_size=args.batch_size
+            )
+        else:
+            print(f"Processing plain text file: {input_path.name}")
+            translate_plain_text_file(
+                args.input, args.output, translator, args.src, args.tgt, batch_size=args.batch_size
+            )
+
+        print(f"Translation complete. Saved to: {args.output}")
+
+    except Exception as e:
+        print(f"An error occurred: {e}")
+        sys.exit(1)
