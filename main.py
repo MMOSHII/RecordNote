@@ -856,6 +856,7 @@ from utils import (
     build_timestamped_context,
     generate_flashcards,
     chat_with_transcript,
+    detect_dominant_language,
 )
 from utils.translate import resolve_flores200
 
@@ -1563,7 +1564,12 @@ async def summarize_audio(req: SummarizeRequest):
         print(f"\n[INFO] Summarizing {file_name} using {req.provider}...")
         llm = make_provider(req.provider, model=req.model, api_key=req.api_key)
         transcript = load_transcript(out_txt)
-        chunk_summaries, final_summary, json_summary = summarize_pipeline(llm, transcript)
+
+        out_json = _safe_join(job_dir, f"{file_name}.json")
+        dominant_language, _ = detect_dominant_language(out_json) if os.path.exists(out_json) else (None, 0.0)
+        language = dominant_language or "Indonesian"
+
+        chunk_summaries, final_summary, json_summary = summarize_pipeline(llm, transcript, language=language)
         save_results(file_name, job_dir, chunk_summaries, final_summary, json_summary)
 
         summary_txt_name = f"{file_name}_final_summary.txt"
@@ -1773,7 +1779,9 @@ async def create_flashcards(req: FlashcardsRequest):
         print(f"\n[INFO] Generating flashcards for {file_name} using {req.provider}...")
         llm = make_provider(req.provider, model=req.model, api_key=req.api_key)
         context = build_timestamped_context(json_transcript)
-        flashcards = generate_flashcards(llm, context, count=req.count)
+        dominant_language, _ = detect_dominant_language(json_transcript)
+        language = dominant_language or "Indonesian"
+        flashcards = generate_flashcards(llm, context, count=req.count, language=language)
 
         flashcards_name = f"{file_name}_flashcards.json"
         flashcards_path = _safe_join(job_dir, flashcards_name)
@@ -1836,13 +1844,14 @@ async def chat(req: ChatRequest):
         print(f"\n[INFO] Chat query for {file_name} using {req.provider}: {req.question!r}")
         llm = make_provider(req.provider, model=req.model, api_key=req.api_key)
         context = build_timestamped_context(json_transcript)
+        dominant_language, _ = detect_dominant_language(json_transcript)
 
         history = (
             [{"role": m.role, "content": m.content} for m in req.history]
             if req.history
             else []
         )
-        answer = chat_with_transcript(llm, context, req.question, history=history)
+        answer = chat_with_transcript(llm, context, req.question, history=history, language=dominant_language)
 
         return JSONResponse(
             status_code=200,

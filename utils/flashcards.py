@@ -54,7 +54,9 @@ def build_timestamped_context(json_path: str) -> str:
 
 FLASHCARD_PROMPT = """\
 You are an expert educational content creator. \
-Based on the timestamped conversation transcript below, generate exactly {count} flashcards.
+Based on the timestamped conversation transcript below, generate exactly {count} flashcards. \
+You MUST write all flashcard content (the "front" and "back" fields) entirely in {language} only. \
+Do not use any other language in the flashcard content.
 
 Each flashcard must:
 - Cover a key concept, decision, definition, or important fact from the conversation.
@@ -90,13 +92,15 @@ def generate_flashcards(
     llm: LLMProvider,
     context: str,
     count: int = 10,
+    language: str = "the same language as the transcript",
 ) -> List[Dict[str, Any]]:
     """
     Ask the LLM to generate *count* flashcards from *context*.
+    All flashcard content will be written in *language*.
     Returns a list of dicts with keys: front, back, type, timestamp.
     Falls back to wrapping the raw response if JSON parsing fails.
     """
-    prompt = FLASHCARD_PROMPT.format(count=count, context=context)
+    prompt = FLASHCARD_PROMPT.format(count=count, context=context, language=language)
     raw = llm.ask(prompt)
 
     # Try fenced ```json … ``` block first
