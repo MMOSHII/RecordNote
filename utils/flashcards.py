@@ -1,7 +1,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from utils.summarize_conv import LLMProvider
 
@@ -92,15 +92,17 @@ def generate_flashcards(
     llm: LLMProvider,
     context: str,
     count: int = 10,
-    language: str = "the same language as the transcript",
+    language: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Ask the LLM to generate *count* flashcards from *context*.
-    All flashcard content will be written in *language*.
+    All flashcard content will be written in *language* (e.g. ``"Indonesian"``).
+    When *language* is ``None``, the model infers it from the transcript.
     Returns a list of dicts with keys: front, back, type, timestamp.
     Falls back to wrapping the raw response if JSON parsing fails.
     """
-    prompt = FLASHCARD_PROMPT.format(count=count, context=context, language=language)
+    effective_language = language or "the same language as the transcript"
+    prompt = FLASHCARD_PROMPT.format(count=count, context=context, language=effective_language)
     raw = llm.ask(prompt)
 
     # Try fenced ```json … ``` block first
