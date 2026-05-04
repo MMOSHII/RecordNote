@@ -1,6 +1,7 @@
 from faster_whisper import WhisperModel
 from huggingface_hub import snapshot_download
 
+import json
 import os
 import numpy as np
 from pathlib import Path
@@ -143,6 +144,126 @@ def transcribe_wav_segment(
         "duration": float(getattr(info, "duration", 0.0)),
     }
     return out, info_dict
+
+
+# ──────────────────────────────────────────────
+# Language detection helpers
+# ──────────────────────────────────────────────
+
+# Maps Whisper / faster-whisper ISO-639-1 codes to full language names.
+WHISPER_LANGUAGE_NAMES: Dict[str, str] = {
+    "af": "Afrikaans",
+    "am": "Amharic",
+    "ar": "Arabic",
+    "az": "Azerbaijani",
+    "be": "Belarusian",
+    "bg": "Bulgarian",
+    "bn": "Bengali",
+    "bs": "Bosnian",
+    "ca": "Catalan",
+    "cs": "Czech",
+    "cy": "Welsh",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "et": "Estonian",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fr": "French",
+    "gl": "Galician",
+    "ha": "Hausa",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hr": "Croatian",
+    "hu": "Hungarian",
+    "hy": "Armenian",
+    "id": "Indonesian",
+    "is": "Icelandic",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ka": "Georgian",
+    "kk": "Kazakh",
+    "km": "Khmer",
+    "ko": "Korean",
+    "lb": "Luxembourgish",
+    "lo": "Lao",
+    "lt": "Lithuanian",
+    "lv": "Latvian",
+    "mk": "Macedonian",
+    "ml": "Malayalam",
+    "mn": "Mongolian",
+    "ms": "Malay",
+    "mt": "Maltese",
+    "my": "Burmese",
+    "ne": "Nepali",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "pl": "Polish",
+    "ps": "Pashto",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "si": "Sinhala",
+    "sk": "Slovak",
+    "sl": "Slovenian",
+    "so": "Somali",
+    "sq": "Albanian",
+    "sr": "Serbian",
+    "sv": "Swedish",
+    "sw": "Swahili",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "th": "Thai",
+    "tl": "Filipino",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "ur": "Urdu",
+    "vi": "Vietnamese",
+    "yo": "Yoruba",
+    "zh": "Chinese",
+}
+
+
+def detect_dominant_language(json_path: str) -> Tuple[Optional[str], float]:
+    """Detect the dominant spoken language from a diarized JSON transcript.
+
+    Each segment in the transcript carries a ``meta.language`` field (an
+    ISO-639-1 code set by Whisper) and ``meta.language_probability``.
+    The function accumulates segment durations per language code and returns
+    the language that accounts for the largest share of total audio time.
+
+    Returns:
+        (language_name, proportion) where *language_name* is the full English
+        name (e.g. ``"Indonesian"``) or the raw ISO code when the code is not
+        in ``WHISPER_LANGUAGE_NAMES``, and *proportion* is a float in [0, 1].
+        Returns ``(None, 0.0)`` when the file cannot be read or contains no
+        language metadata.
+    """
+    try:
+        data: List[Dict[str, Any]] = json.loads(
+            Path(json_path).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None, 0.0
+
+    durations: Dict[str, float] = {}
+    for seg in data:
+        lang_code = seg.get("meta", {}).get("language")
+        if not lang_code:
+            continue
+        duration = max(0.0, float(seg.get("end", 0)) - float(seg.get("start", 0)))
+        durations[lang_code] = durations.get(lang_code, 0.0) + duration
+
+    total = sum(durations.values())
+    if total == 0.0 or not durations:
+        return None, 0.0
+
+    dominant_code = max(durations, key=lambda k: durations[k])
+    proportion = durations[dominant_code] / total
+    language_name = WHISPER_LANGUAGE_NAMES.get(dominant_code, dominant_code)
+    return language_name, proportion
 
 
 if __name__ == "__main__":

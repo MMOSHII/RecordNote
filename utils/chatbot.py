@@ -36,12 +36,17 @@ def chat_with_transcript(
     context: str,
     question: str,
     history: List[Dict[str, Any]] | None = None,
+    language: str | None = None,
 ) -> str:
     """
     Send a question about *context* (a timestamped transcript string) to the LLM.
 
     *history* is an optional list of previous turns in the form:
         [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}, ...]
+
+    *language* is the dominant language detected from the audio transcript
+    (e.g. ``"Indonesian"``).  When provided, the model is instructed to respond
+    entirely in that language.
 
     Because ``LLMProvider.ask()`` accepts a single string prompt, the system
     instruction, conversation history, and current question are all combined
@@ -59,6 +64,13 @@ def chat_with_transcript(
         context,
         "=== END OF TRANSCRIPT ===",
     ]
+
+    if language:
+        parts.append("")
+        parts.append(
+            f"IMPORTANT: You MUST respond entirely in {language}. "
+            "Do not use any other language in your answer."
+        )
 
     # Append prior turns so the model has conversation context
     if history:
