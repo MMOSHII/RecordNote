@@ -210,6 +210,30 @@ LLAMA_CPP_N_THREADS=0       # CPU threads (0 = auto-detect)
 LLAMA_CPP_CHAT_FORMAT=      # Chat template override (blank = auto-detect)
 ```
 
+### Global LLM Backend Switch
+
+Set `LLM_PROVIDER` to route **all** LLM features (summarize, chat, flashcards, transcript correction) through a single backend, overriding the provider field in individual API requests.
+
+```bash
+# Route every LLM call through the same backend
+LLM_PROVIDER=gemini          # ollama | openai | chatgpt | claude | gemini | groq | llama_cpp
+LLM_MODEL=gemini-2.0-flash   # optional: override the provider's default model
+LLM_API_KEY=<api-key>        # optional: API key (falls back to provider-specific env var)
+```
+
+Supported providers and their per-provider key fallbacks:
+
+| `LLM_PROVIDER` | Alias | Key env var fallback |
+|---|---|---|
+| `ollama` | — | — (local) |
+| `openai` | `chatgpt` | `OPENAI_API_KEY` |
+| `claude` | — | `ANTHROPIC_API_KEY` |
+| `gemini` | — | `GOOGLE_API_KEY` |
+| `groq` | — | `GROQ_API_KEY` |
+| `llama_cpp` | `llamacpp` | — (local, uses `LLAMA_CPP_MODEL_PATH`) |
+
+Leave `LLM_PROVIDER` blank to let each request choose its own provider (default behaviour).
+
 ### Processing-Time Estimate Tuning
 
 The `/api/v1/estimate` endpoint uses conservative CPU baselines.  Override any rate for your hardware:
