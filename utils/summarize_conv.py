@@ -176,7 +176,46 @@ PROVIDERS: dict[str, type[LLMProvider]] = {
 
 
 def make_provider(name: str, model: str | None = None, api_key: str | None = None) -> LLMProvider:
-    """Factory: instantiate a provider by name with optional overrides."""
+    """Factory: instantiate a provider by name with optional overrides.
+
+    Global environment variable overrides (take precedence over per-call arguments):
+
+    ``LLM_PROVIDER``
+        Name of the backend to use for **all** LLM calls.  When set, the
+        ``name`` argument is ignored and every feature (summarize, chat,
+        flashcards, transcript correction) routes through this provider.
+        Accepted values are the same as the ``provider`` request field:
+        ``ollama``, ``openai`` / ``chatgpt``, ``claude``, ``gemini``,
+        ``groq``, ``llama_cpp`` / ``llamacpp``.
+
+    ``LLM_MODEL``
+        Default model to use with the active provider.  Overrides the
+        ``model`` argument when set.
+
+    ``LLM_API_KEY``
+        API key to pass to the active provider.  Overrides the ``api_key``
+        argument when set.
+
+    Example – route every LLM call through Gemini::
+
+        LLM_PROVIDER=gemini
+        LLM_MODEL=gemini-2.0-flash
+        LLM_API_KEY=<your-google-api-key>
+    """
+    # ── Global overrides ────────────────────────────────────────────────────
+    global_provider = os.getenv("LLM_PROVIDER", "").strip()
+    if global_provider:
+        name = global_provider
+
+    global_model = os.getenv("LLM_MODEL", "").strip()
+    if global_model:
+        model = global_model
+
+    global_api_key = os.getenv("LLM_API_KEY", "").strip()
+    if global_api_key:
+        api_key = global_api_key
+
+    # ── Resolve provider class ───────────────────────────────────────────────
     cls = PROVIDERS.get(name.lower())
     if cls is None:
         raise ValueError(
