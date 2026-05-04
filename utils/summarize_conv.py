@@ -248,48 +248,50 @@ def chunk_text(text: str, size: int = 1500, overlap: int = 100) -> list[str]:
 # Prompts (token-optimised)
 # =============================
 CHUNK_PROMPT = """\
-Ringkas percakapan berikut (Bahasa Indonesia). Format:
-- Topik utama
-- Poin penting
-- Insight
-- Keputusan/rekomendasi (jika ada)
-- Kutipan menarik (jika ada)
+Summarize the following conversation. \
+You MUST write the entire summary in {language} only. Format:
+- Main topic
+- Key points
+- Insights
+- Decisions/recommendations (if any)
+- Interesting quotes (if any)
 
-Percakapan:
+Conversation:
 {chunk}"""
 
 FINAL_PROMPT = """\
-Gabungkan ringkasan berikut menjadi laporan lengkap (Bahasa Indonesia):
-1. Topik utama
-2. Tema besar
-3. Insight penting
-4. Penjelasan teknis/edukatif
-5. Rekomendasi
-6. Ringkasan satu paragraf
+Combine the following summaries into a complete report. \
+You MUST write the entire report in {language} only.
+1. Main topic
+2. Major themes
+3. Key insights
+4. Technical/educational explanations
+5. Recommendations
+6. One-paragraph summary
 
-Lalu tambahkan blok JSON (tanpa penjelasan tambahan) dengan format:
+Then add a JSON block (no extra explanation) with this exact format:
 ```json
 {{"topik_utama":"","tema_besar":[],"insight":[],"rekomendasi":[],"ringkasan_singkat":""}}
-Ringkasan bagian: {combined}"""
+Section summaries: {combined}"""
 
 
 # =============================
 # Pipeline
 # =============================
-def summarize_chunk(llm: LLMProvider, chunk: str, idx: int) -> str: 
+def summarize_chunk(llm: LLMProvider, chunk: str, idx: int, language: str = "Indonesian") -> str: 
     print(f" Chunk {idx} ...") 
-    return llm.ask(CHUNK_PROMPT.format(chunk=chunk))
+    return llm.ask(CHUNK_PROMPT.format(chunk=chunk, language=language))
 
-def summarize_pipeline(llm: LLMProvider, text: str): 
+def summarize_pipeline(llm: LLMProvider, text: str, language: str = "Indonesian"): 
     chunks = chunk_text(text) 
     print(f"Chunks: {len(chunks)}")
 
-    summaries = [summarize_chunk(llm, c, i + 1) for i, c in enumerate(chunks)]
+    summaries = [summarize_chunk(llm, c, i + 1, language) for i, c in enumerate(chunks)]
 
     # Single LLM call for final summary + JSON (saves one round-trip)
     combined = "\n\n".join(summaries)
     print("Generating final summary + JSON ...")
-    final_raw = llm.ask(FINAL_PROMPT.format(combined=combined))
+    final_raw = llm.ask(FINAL_PROMPT.format(combined=combined, language=language))
 
     # Try to extract JSON block from the response
     json_summary = _extract_json(final_raw)
