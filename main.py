@@ -25,6 +25,7 @@ import ffmpeg
 from dotenv import load_dotenv
 from typing import Optional, Dict, Any, List, Literal
 
+import re
 import urllib.request
 import urllib.error
 import hashlib
@@ -508,6 +509,11 @@ class TranslateRequest(BaseModel):
     target_language: str
     ct2_model: Optional[str] = None
     files: Optional[List[Literal["json", "txt", "summary_txt"]]] = None
+
+
+class DeleteJobsRequest(BaseModel):
+    google_token: str
+    folder_names: List[str]
 
 
 class RetranscribeRequest(BaseModel):
@@ -1061,6 +1067,54 @@ async def retranscribe_audio(req: RetranscribeRequest):
                 "file_name": file_name,
                 "transcript": transcript_text,
                 "elapsed": {"transcribe_seconds": elapsed_sec},
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# API: DELETE HISTORY JOBS
+# =========================================================
+
+@app.post("/api/v1/history/delete")
+async def delete_jobs(req: DeleteJobsRequest):
+    """
+    Permanently delete one or more job folders belonging to the authenticated
+    user.  Each entry in ``folder_names`` must be a valid job folder that
+    exists under the user's data directory.
+
+    Returns a summary of deleted and not-found folders so the client can
+    update its list accordingly.
+    """
+    try:
+        user_id = _resolve_user(req.google_token)
+
+        if not req.folder_names:
+            raise HTTPException(status_code=400, detail="folder_names must not be empty.")
+
+        deleted = []
+        not_found = []
+
+        for raw_name in req.folder_names:
+            folder_name = _sanitize_name(raw_name, "folder_name")
+            job_dir = _safe_join(BASE_DIR, user_id, folder_name)
+
+            if not os.path.isdir(job_dir):
+                not_found.append(folder_name)
+                continue
+
+            shutil.rmtree(job_dir)
+            deleted.append(folder_name)
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "deleted": deleted,
+                "not_found": not_found,
             },
         )
     except HTTPException:
@@ -1629,7 +1683,8 @@ async def job_details(folder_name: str, google_token: str):
 # =========================================================
 
 FileType = Literal[
-    "audio", "summary_txt", "summary_html", "image", "transcript_txt", "transcript_json"
+    "audio", "summary_txt", "summary_html", "image", "transcript_txt", "transcript_json",
+    "flashcards_json"
 ]
 
 _FILE_KEY_MAP: Dict[str, str] = {
@@ -1639,20 +1694,41 @@ _FILE_KEY_MAP: Dict[str, str] = {
     "image": "timeline_png",
     "transcript_txt": "transcript_txt",
     "transcript_json": "transcript_json",
+    "flashcards_json": "flashcards_json",
 }
 
 
 @app.get("/api/v1/download/{folder_name}/{file_type}")
-async def download(folder_name: str, file_type: FileType, google_token: str):
-    """Stream a single artifact file from the job folder."""
+async def download(folder_name: str, file_type: FileType, google_token: str, lang_pair: Optional[str] = None):
+    """Stream a single artifact file from the job folder.
+    When *lang_pair* is supplied (e.g. ``indonesian_to_english``) the endpoint
+    serves the corresponding translated file stored under
+    ``manifest["translations"][lang_pair]`` instead of the primary artifact.
+    """
     user_id = _resolve_user(google_token)
     job_dir = _safe_join(BASE_DIR, user_id, _sanitize_name(folder_name, "folder_name"))
     manifest = _read_manifest(job_dir)
 
     mf_key = _FILE_KEY_MAP[file_type]
-    raw_filename = manifest.get("files", {}).get(mf_key)
-    if not raw_filename:
-        raise HTTPException(status_code=404, detail=f"{file_type} is not available yet.")
+    if lang_pair:
+        # Validate lang_pair: must match <source_token>_to_<target_token> where each token
+        # uses only lowercase alphanumerics and underscores (output of _language_token).
+        # Example: "indonesian_to_english", "chinese_simplified_to_english"
+        if not re.fullmatch(r'[a-z0-9][a-z0-9_]{0,38}_to_[a-z0-9][a-z0-9_]{0,38}', lang_pair):
+            raise HTTPException(status_code=400, detail="Invalid lang_pair value.")
+        translations = manifest.get("translations", {})
+        if lang_pair not in translations:
+            raise HTTPException(status_code=404, detail=f"Translation '{lang_pair}' not found.")
+        raw_filename = translations[lang_pair].get(mf_key)
+        if not raw_filename:
+            raise HTTPException(
+                status_code=404,
+                detail=f"'{file_type}' is not available for translation '{lang_pair}'.",
+            )
+    else:
+        raw_filename = manifest.get("files", {}).get(mf_key)
+        if not raw_filename:
+            raise HTTPException(status_code=404, detail=f"{file_type} is not available yet.")
 
     filename = _sanitize_name(raw_filename, "filename")
     file_path = _safe_join(job_dir, filename)
