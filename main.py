@@ -22,6 +22,7 @@ import traceback
 import contextlib
 import datetime
 import logging
+from dataclasses import dataclass
 import ffmpeg
 from filelock import FileLock, Timeout
 from typing import Optional, Dict, Any, List, Literal
@@ -91,6 +92,17 @@ _DEFAULT_DEV_CORS_ORIGINS = [
 #   <base>_final_summary.txt
 #   <base>_final_summary.html
 #   manifest.json
+
+@dataclass(frozen=True)
+class PreparedAudio:
+    wav_name: str
+    wav_path: str
+    denoised_wav_name: str
+    denoised_wav_path: str
+    noise_reduction_applied: bool
+    audio_for_transcription: str
+    convert_seconds: float
+
 
 def _parse_api_tokens(env_val: Optional[str]) -> Dict[str, str]:
     """
@@ -385,6 +397,12 @@ def _safe_file_suffix(raw_filename: Optional[str]) -> str:
     return f".{safe}" if safe else ".audio"
 
 
+def _build_safe_stem(raw_filename: Optional[str], default: str = "recording") -> str:
+    original_stem = os.path.splitext(raw_filename or default)[0]
+    safe_stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in original_stem).strip("_")
+    return safe_stem or default
+
+
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -449,6 +467,81 @@ def _try_apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
     except Exception:
         traceback.print_exc()
         return False
+
+
+def _prepare_audio_for_transcription(job_dir: str, safe_stem: str, tmp_path: str) -> PreparedAudio:
+    t_convert = time.monotonic()
+    wav_name = f"{safe_stem}.wav"
+    wav_path = _safe_join(job_dir, wav_name)
+    ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
+        overwrite_output=True, quiet=True
+    )
+    os.remove(tmp_path)
+
+    denoised_wav_name = f"{safe_stem}_denoised.wav"
+    denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
+    noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
+    audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
+    convert_seconds = round(time.monotonic() - t_convert, 2)
+
+    return PreparedAudio(
+        wav_name=wav_name,
+        wav_path=wav_path,
+        denoised_wav_name=denoised_wav_name,
+        denoised_wav_path=denoised_wav_path,
+        noise_reduction_applied=noise_reduction_applied,
+        audio_for_transcription=audio_for_transcription,
+        convert_seconds=convert_seconds,
+    )
+
+
+def _run_transcription(job_dir: str, safe_stem: str, audio_for_transcription: str, transcribe_lang: Optional[str]) -> Dict[str, Any]:
+    json_name = _safe_join(job_dir, f"{safe_stem}.json")
+    txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
+    logger.info("Starting transcription", extra={"file_name": safe_stem})
+    t_transcribe = time.monotonic()
+    diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
+    json_to_txt(json_name, txt_name)
+    transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
+    return {
+        "json_name": json_name,
+        "txt_name": txt_name,
+        "transcribe_seconds": transcribe_seconds,
+    }
+
+
+def _build_manifest_payload(
+    user_id: str,
+    folder_name: str,
+    safe_stem: str,
+    prepared: PreparedAudio,
+    transcript_paths: Dict[str, Any],
+    elapsed: Dict[str, float],
+) -> Dict[str, Any]:
+    return {
+        "folder_name": folder_name,
+        "file_name": safe_stem,
+        "user_id": user_id,
+        "created_at": _now_iso(),
+        "updated_at": _now_iso(),
+        "status": {
+            "transcribe": "done",
+            "summarize": "pending",
+            "visualize": "pending",
+            "translate": "pending",
+        },
+        "files": {
+            "audio": prepared.wav_name,
+            "audio_denoised": prepared.denoised_wav_name if prepared.noise_reduction_applied else None,
+            "transcript_txt": os.path.basename(transcript_paths["txt_name"]),
+            "transcript_json": os.path.basename(transcript_paths["json_name"]),
+        },
+        "audio_processing": {
+            "noise_reduction_applied": prepared.noise_reduction_applied,
+            "transcription_source": os.path.basename(prepared.audio_for_transcription),
+        },
+        "elapsed": elapsed,
+    }
 
 
 # =========================================================
@@ -1081,13 +1174,7 @@ async def transcribe_audio(
     try:
         user_id = _resolve_user(google_token)
 
-        # Build a filesystem-safe base name and unique folder name
-        original_stem = os.path.splitext(file.filename or "recording")[0]
-        safe_stem = (
-            "".join(c if c.isalnum() or c in "-_" else "_" for c in original_stem)
-            .strip("_")
-            or "recording"
-        )
+        safe_stem = _build_safe_stem(file.filename)
         folder_name = f"{safe_stem}_{int(time.time())}"
 
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
@@ -1099,60 +1186,27 @@ async def transcribe_audio(
         with open(tmp_path, "wb") as f_out:
             shutil.copyfileobj(file.file, f_out)
 
-        # Convert to 16 kHz mono WAV
-        t_convert = time.monotonic()
-        wav_name = f"{safe_stem}.wav"
-        wav_path = _safe_join(job_dir, wav_name)
-        ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
-            overwrite_output=True, quiet=True
+        prepared = _prepare_audio_for_transcription(job_dir, safe_stem, tmp_path)
+        transcript_result = _run_transcription(
+            job_dir=job_dir,
+            safe_stem=safe_stem,
+            audio_for_transcription=prepared.audio_for_transcription,
+            transcribe_lang=transcribe_lang,
         )
-        os.remove(tmp_path)
-
-        denoised_wav_name = f"{safe_stem}_denoised.wav"
-        denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
-        noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
-        audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
-        convert_seconds = round(time.monotonic() - t_convert, 2)
-
-        json_name = _safe_join(job_dir, f"{safe_stem}.json")
-        txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
-
-        # Transcribe + diarize
-        print(f"\n[INFO] Transcribing {safe_stem}...")
-        t_transcribe = time.monotonic()
-        diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
-        json_to_txt(json_name, txt_name)
-        transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
 
         elapsed: Dict[str, float] = {
-            "convert_seconds": convert_seconds,
-            "transcribe_seconds": transcribe_seconds,
+            "convert_seconds": prepared.convert_seconds,
+            "transcribe_seconds": transcript_result["transcribe_seconds"],
         }
 
-        manifest: Dict[str, Any] = {
-            "folder_name": folder_name,
-            "file_name": safe_stem,
-            "user_id": user_id,
-            "created_at": _now_iso(),
-            "updated_at": _now_iso(),
-            "status": {
-                "transcribe": "done",
-                "summarize": "pending",
-                "visualize": "pending",
-                "translate": "pending",
-            },
-            "files": {
-                "audio": wav_name,
-                "audio_denoised": denoised_wav_name if noise_reduction_applied else None,
-                "transcript_txt": os.path.basename(txt_name),
-                "transcript_json": os.path.basename(json_name),
-            },
-            "audio_processing": {
-                "noise_reduction_applied": noise_reduction_applied,
-                "transcription_source": os.path.basename(audio_for_transcription),
-            },
-            "elapsed": elapsed,
-        }
+        manifest = _build_manifest_payload(
+            user_id=user_id,
+            folder_name=folder_name,
+            safe_stem=safe_stem,
+            prepared=prepared,
+            transcript_paths=transcript_result,
+            elapsed=elapsed,
+        )
         _write_manifest(job_dir, manifest)
 
         if webhook_url:
@@ -1180,7 +1234,7 @@ async def transcribe_audio(
     except HTTPException:
         raise
     except Exception as e:
-        traceback.print_exc()
+        logger.exception("Transcribe endpoint failed")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1353,12 +1407,7 @@ async def upload_init(req: ChunkedUploadInitRequest):
 
         orig_filename = req.filename or "recording"
         orig_suffix = _safe_file_suffix(orig_filename)
-        original_stem = os.path.splitext(orig_filename)[0]
-        safe_stem = (
-            "".join(c if c.isalnum() or c in "-_" else "_" for c in original_stem)
-            .strip("_")
-            or "recording"
-        )
+        safe_stem = _build_safe_stem(orig_filename)
 
         upload_id = f"up_{uuid.uuid4().hex}"
         upload_directory = _upload_dir(user_id, upload_id)
@@ -1587,60 +1636,28 @@ async def upload_complete(
         shutil.rmtree(upload_directory, ignore_errors=True)
         assemble_seconds = round(time.monotonic() - t_assemble, 2)
 
-        # Convert to 16 kHz mono WAV
-        t_convert = time.monotonic()
-        wav_name = f"{safe_stem}.wav"
-        wav_path = _safe_join(job_dir, wav_name)
-        ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
-            overwrite_output=True, quiet=True
+        prepared = _prepare_audio_for_transcription(job_dir, safe_stem, tmp_path)
+        transcript_result = _run_transcription(
+            job_dir=job_dir,
+            safe_stem=safe_stem,
+            audio_for_transcription=prepared.audio_for_transcription,
+            transcribe_lang=transcribe_lang,
         )
-        os.remove(tmp_path)
-
-        denoised_wav_name = f"{safe_stem}_denoised.wav"
-        denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
-        noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
-        audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
-        convert_seconds = round(time.monotonic() - t_convert, 2)
-
-        json_name = _safe_join(job_dir, f"{safe_stem}.json")
-        txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
-
-        print(f"\n[INFO] Transcribing {safe_stem} (chunked upload)...")
-        t_transcribe = time.monotonic()
-        diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
-        json_to_txt(json_name, txt_name)
-        transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
 
         elapsed: Dict[str, float] = {
             "assemble_seconds": assemble_seconds,
-            "convert_seconds": convert_seconds,
-            "transcribe_seconds": transcribe_seconds,
+            "convert_seconds": prepared.convert_seconds,
+            "transcribe_seconds": transcript_result["transcribe_seconds"],
         }
 
-        manifest: Dict[str, Any] = {
-            "folder_name": folder_name,
-            "file_name": safe_stem,
-            "user_id": user_id,
-            "created_at": _now_iso(),
-            "updated_at": _now_iso(),
-            "status": {
-                "transcribe": "done",
-                "summarize": "pending",
-                "visualize": "pending",
-                "translate": "pending",
-            },
-            "files": {
-                "audio": wav_name,
-                "audio_denoised": denoised_wav_name if noise_reduction_applied else None,
-                "transcript_txt": os.path.basename(txt_name),
-                "transcript_json": os.path.basename(json_name),
-            },
-            "audio_processing": {
-                "noise_reduction_applied": noise_reduction_applied,
-                "transcription_source": os.path.basename(audio_for_transcription),
-            },
-            "elapsed": elapsed,
-        }
+        manifest = _build_manifest_payload(
+            user_id=user_id,
+            folder_name=folder_name,
+            safe_stem=safe_stem,
+            prepared=prepared,
+            transcript_paths=transcript_result,
+            elapsed=elapsed,
+        )
         _write_manifest(job_dir, manifest)
 
         if req.webhook_url:
@@ -1668,7 +1685,7 @@ async def upload_complete(
     except HTTPException:
         raise
     except Exception as e:
-        traceback.print_exc()
+        logger.exception("Chunked upload complete endpoint failed")
         raise HTTPException(status_code=500, detail=str(e))
 
 
