@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from threading import RLock
+from typing import Any, Dict, Optional
+
+from dotenv import load_dotenv
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class EstimateRates(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transcribe_sec_per_audio_min: float = 90.0
+    transcribe_min_sec: float = 10.0
+    denoise_sec_per_audio_min: float = 3.0
+    summarize_ollama_sec_per_audio_min: float = 30.0
+    summarize_cloud_sec_per_audio_min: float = 10.0
+    summarize_min_sec: float = 5.0
+    visualize_fixed_sec: float = 5.0
+    visualize_sec_per_audio_min: float = 1.0
+    translate_sec_per_audio_min: float = 15.0
+    translate_min_sec: float = 3.0
+
+
+class AppSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    app_env: str = "development"
+    base_dir: str = "Data"
+    google_client_id: Optional[str] = None
+    webhook_secret: Optional[str] = None
+    api_tokens: str = ""
+
+    cors_allow_origins: list[str] = Field(default_factory=lambda: [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ])
+    cors_allow_credentials: bool = True
+    cors_allow_methods: list[str] = Field(default_factory=lambda: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    cors_allow_headers: list[str] = Field(default_factory=lambda: ["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"])
+    cors_expose_headers: list[str] = Field(default_factory=list)
+    cors_max_age: int = 600
+
+    speech_band_low_hz: int = 80
+    speech_band_high_hz: int = 7800
+    noise_floor_db: int = -25
+
+    config_store_path: str = "config/runtime_config.json"
+    config_admin_token: str = ""
+
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = 120
+
+    log_level: str = "INFO"
+    log_json: bool = True
+
+    estimates: EstimateRates = Field(default_factory=EstimateRates)
+
+
+class RuntimeConfigService:
+    """Thread-safe runtime config with JSON persistence and schema validation."""
+
+    def __init__(self, settings: AppSettings):
+        self._lock = RLock()
+        self._settings = settings
+        self._path = Path(settings.config_store_path)
+
+    @classmethod
+    def from_sources(cls) -> "RuntimeConfigService":
+        load_dotenv()
+        env_settings = _load_from_env()
+        service = cls(env_settings)
+        service.load_persisted(overwrite=True)
+        return service
+
+    def snapshot(self) -> AppSettings:
+        with self._lock:
+            return self._settings.model_copy(deep=True)
+
+    def to_public_dict(self) -> Dict[str, Any]:
+        data = self.snapshot().model_dump()
+        data["config_admin_token"] = _mask_secret(data.get("config_admin_token"))
+        data["webhook_secret"] = _mask_secret(data.get("webhook_secret"))
+        data["api_tokens"] = "[configured]" if data.get("api_tokens") else ""
+        return data
+
+    def update(self, patch: Dict[str, Any]) -> AppSettings:
+        with self._lock:
+            merged = self._settings.model_dump()
+            merged = _deep_merge(merged, patch)
+            updated = AppSettings.model_validate(merged)
+            self._settings = updated
+            self._persist_locked()
+            return updated.model_copy(deep=True)
+
+    def load_persisted(self, overwrite: bool = True) -> AppSettings:
+        with self._lock:
+            if not self._path.exists():
+                return self._settings.model_copy(deep=True)
+            with self._path.open("r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            if overwrite:
+                self._settings = AppSettings.model_validate(payload)
+            return self._settings.model_copy(deep=True)
+
+    def reload(self) -> AppSettings:
+        return self.load_persisted(overwrite=True)
+
+    def _persist_locked(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with self._path.open("w", encoding="utf-8") as fh:
+            json.dump(self._settings.model_dump(), fh, ensure_ascii=False, indent=2)
+
+
+def _load_from_env() -> AppSettings:
+    try:
+        return AppSettings(
+            app_env=(os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development").strip().lower(),
+            base_dir=os.getenv("BASE_DIR", "Data"),
+            google_client_id=os.getenv("GOOGLE_CLIENT_ID"),
+            webhook_secret=os.getenv("WEBHOOK_SECRET"),
+            api_tokens=os.getenv("API_TOKENS", ""),
+            cors_allow_origins=_parse_csv("CORS_ALLOW_ORIGINS", [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:4173",
+                "http://127.0.0.1:4173",
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+            ]),
+            cors_allow_credentials=_parse_bool("CORS_ALLOW_CREDENTIALS", True),
+            cors_allow_methods=_parse_csv("CORS_ALLOW_METHODS", ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]),
+            cors_allow_headers=_parse_csv("CORS_ALLOW_HEADERS", ["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"]),
+            cors_expose_headers=_parse_csv("CORS_EXPOSE_HEADERS", []),
+            cors_max_age=int(os.getenv("CORS_MAX_AGE", "600")),
+            speech_band_low_hz=int(os.getenv("SPEECH_BAND_LOW_HZ", "80")),
+            speech_band_high_hz=int(os.getenv("SPEECH_BAND_HIGH_HZ", "7800")),
+            noise_floor_db=int(os.getenv("NOISE_FLOOR_DB", "-25")),
+            config_store_path=os.getenv("CONFIG_STORE_PATH", "config/runtime_config.json"),
+            config_admin_token=os.getenv("CONFIG_ADMIN_TOKEN", ""),
+            rate_limit_enabled=_parse_bool("RATE_LIMIT_ENABLED", True),
+            rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "120")),
+            log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
+            log_json=_parse_bool("LOG_JSON", True),
+            estimates=EstimateRates(
+                transcribe_sec_per_audio_min=float(os.getenv("ESTIMATE_TRANSCRIBE_RATE", "90")),
+                transcribe_min_sec=float(os.getenv("ESTIMATE_TRANSCRIBE_MIN", "10")),
+                denoise_sec_per_audio_min=float(os.getenv("ESTIMATE_DENOISE_RATE", "3")),
+                summarize_ollama_sec_per_audio_min=float(os.getenv("ESTIMATE_SUMMARIZE_OLLAMA_RATE", "30")),
+                summarize_cloud_sec_per_audio_min=float(os.getenv("ESTIMATE_SUMMARIZE_CLOUD_RATE", "10")),
+                summarize_min_sec=float(os.getenv("ESTIMATE_SUMMARIZE_MIN", "5")),
+                visualize_fixed_sec=float(os.getenv("ESTIMATE_VISUALIZE_FIXED", "5")),
+                visualize_sec_per_audio_min=float(os.getenv("ESTIMATE_VISUALIZE_RATE", "1")),
+                translate_sec_per_audio_min=float(os.getenv("ESTIMATE_TRANSLATE_RATE", "15")),
+                translate_min_sec=float(os.getenv("ESTIMATE_TRANSLATE_MIN", "3")),
+            ),
+        )
+    except ValidationError as exc:
+        raise RuntimeError(f"Invalid configuration: {exc}") from exc
+
+
+def _parse_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be boolean")
+
+
+def _parse_csv(name: str, default: list[str]) -> list[str]:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return list(default)
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _deep_merge(base: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def _mask_secret(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    return "***" + value[-4:]

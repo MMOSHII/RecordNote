@@ -23,7 +23,6 @@ import contextlib
 import datetime
 import logging
 import ffmpeg
-from dotenv import load_dotenv
 from filelock import FileLock, Timeout
 from typing import Optional, Dict, Any, List, Literal
 
@@ -38,17 +37,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 import auth
+from app.api.config import router as config_router
+from app.core.dependencies import get_config_service, get_rate_limiter
+from app.core.logging import configure_logging, request_tracing_middleware
 
 # =========================================================
 # CONFIGURATION
 # =========================================================
-load_dotenv()
+_CONFIG_SERVICE = get_config_service()
+_RATE_LIMITER = get_rate_limiter()
+_SETTINGS = _CONFIG_SERVICE.snapshot()
+configure_logging(_SETTINGS)
 
-GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID")
-BASE_DIR = "Data"
-SPEECH_BAND_LOW_HZ = 80
-SPEECH_BAND_HIGH_HZ = 7800
-NOISE_FLOOR_DB = -25
+GOOGLE_CLIENT_ID: Optional[str] = _SETTINGS.google_client_id
+BASE_DIR = _SETTINGS.base_dir
+SPEECH_BAND_LOW_HZ = _SETTINGS.speech_band_low_hz
+SPEECH_BAND_HIGH_HZ = _SETTINGS.speech_band_high_hz
+NOISE_FLOOR_DB = _SETTINGS.noise_floor_db
 
 # Chunked-upload constants
 _UPLOADS_SUBDIR = "_uploads"      # staging folder inside user data root
@@ -57,29 +62,13 @@ _MAX_UPLOAD_CHUNKS = 10_000       # safety cap on number of chunks per session
 # ── Webhook ─────────────────────────────────────────────────────────────────
 # Optional HMAC secret for signing outbound webhook payloads.
 # Set WEBHOOK_SECRET in .env to enable the X-RecordNote-Signature header.
-_WEBHOOK_SECRET: Optional[str] = os.getenv("WEBHOOK_SECRET")
+_WEBHOOK_SECRET: Optional[str] = _SETTINGS.webhook_secret
 
 # ── Processing-time estimate rates ──────────────────────────────────────────
 # Values are expressed as "compute seconds per audio-minute" unless otherwise
 # noted.  They represent conservative CPU-class baselines and can be tuned by
 # overriding the corresponding ESTIMATE_* environment variables.
-_ESTIMATE_RATES: Dict[str, float] = {
-    # Transcription (faster-whisper, CPU, incl. diarization)
-    "transcribe_sec_per_audio_min": float(os.getenv("ESTIMATE_TRANSCRIBE_RATE", "90")),
-    "transcribe_min_sec":           float(os.getenv("ESTIMATE_TRANSCRIBE_MIN",  "10")),
-    # Noise-reduction pass (ffmpeg afftdn – fast)
-    "denoise_sec_per_audio_min":    float(os.getenv("ESTIMATE_DENOISE_RATE",    "3")),
-    # Summarization – local (ollama) vs. cloud provider
-    "summarize_ollama_sec_per_audio_min": float(os.getenv("ESTIMATE_SUMMARIZE_OLLAMA_RATE", "30")),
-    "summarize_cloud_sec_per_audio_min":  float(os.getenv("ESTIMATE_SUMMARIZE_CLOUD_RATE",  "10")),
-    "summarize_min_sec":                  float(os.getenv("ESTIMATE_SUMMARIZE_MIN",          "5")),
-    # Visualization (matplotlib timeline – fast, mostly I/O-bound)
-    "visualize_fixed_sec":          float(os.getenv("ESTIMATE_VISUALIZE_FIXED", "5")),
-    "visualize_sec_per_audio_min":  float(os.getenv("ESTIMATE_VISUALIZE_RATE",  "1")),
-    # Translation (CTranslate2 NLLB)
-    "translate_sec_per_audio_min":  float(os.getenv("ESTIMATE_TRANSLATE_RATE",  "15")),
-    "translate_min_sec":            float(os.getenv("ESTIMATE_TRANSLATE_MIN",    "3")),
-}
+_ESTIMATE_RATES: Dict[str, float] = _SETTINGS.estimates.model_dump()
 
 _CLOUD_PROVIDERS = {"openai", "anthropic", "groq", "google", "gemini"}
 logger = logging.getLogger(__name__)
@@ -125,7 +114,7 @@ def _parse_api_tokens(env_val: Optional[str]) -> Dict[str, str]:
             result[token_part] = uid_part or "api_user"
     return result
 
-_API_TOKEN_MAP: Dict[str, str] = _parse_api_tokens(os.getenv("API_TOKENS"))
+_API_TOKEN_MAP: Dict[str, str] = _parse_api_tokens(_SETTINGS.api_tokens)
 
 # =========================================================
 # APPLICATION
@@ -134,6 +123,19 @@ _API_TOKEN_MAP: Dict[str, str] = _parse_api_tokens(os.getenv("API_TOKENS"))
 async def _lifespan(application: FastAPI):
     """Startup and shutdown logic using the modern lifespan API."""
     import warnings
+
+    global _SETTINGS, _API_TOKEN_MAP, GOOGLE_CLIENT_ID, BASE_DIR
+    global SPEECH_BAND_LOW_HZ, SPEECH_BAND_HIGH_HZ, NOISE_FLOOR_DB, _WEBHOOK_SECRET, _ESTIMATE_RATES
+
+    _SETTINGS = _CONFIG_SERVICE.snapshot()
+    _API_TOKEN_MAP = _parse_api_tokens(_SETTINGS.api_tokens)
+    GOOGLE_CLIENT_ID = _SETTINGS.google_client_id
+    BASE_DIR = _SETTINGS.base_dir
+    SPEECH_BAND_LOW_HZ = _SETTINGS.speech_band_low_hz
+    SPEECH_BAND_HIGH_HZ = _SETTINGS.speech_band_high_hz
+    NOISE_FLOOR_DB = _SETTINGS.noise_floor_db
+    _WEBHOOK_SECRET = _SETTINGS.webhook_secret
+    _ESTIMATE_RATES = _SETTINGS.estimates.model_dump()
 
     auth.init_db()
     if not GOOGLE_CLIENT_ID:
@@ -157,6 +159,7 @@ app = FastAPI(
     ),
     lifespan=_lifespan,
 )
+app.include_router(config_router)
 
 
 def _parse_bool_env(var_name: str, default: bool) -> bool:
@@ -190,21 +193,17 @@ def _build_cors_config() -> Dict[str, Any]:
     This keeps CORS strict by default in production and convenient in
     development.  In production, wildcard origins are explicitly rejected.
     """
-    # APP_ENV takes precedence over ENVIRONMENT when both are present.
-    app_env = (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development").strip().lower()
+    settings = _CONFIG_SERVICE.snapshot()
+    app_env = settings.app_env
     is_production = app_env in {"production", "prod"}
 
     try:
-        default_origins = [] if is_production else _DEFAULT_DEV_CORS_ORIGINS
-        origins = _parse_csv_env("CORS_ALLOW_ORIGINS", default_origins)
-        allow_credentials = _parse_bool_env("CORS_ALLOW_CREDENTIALS", True)
-        allow_methods = _parse_csv_env("CORS_ALLOW_METHODS", _COMMON_HTTP_METHODS)
-        allow_headers = _parse_csv_env(
-            "CORS_ALLOW_HEADERS",
-            ["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
-        )
-        expose_headers = _parse_csv_env("CORS_EXPOSE_HEADERS", [])
-        max_age = int(os.getenv("CORS_MAX_AGE", "600"))
+        origins = settings.cors_allow_origins or ([] if is_production else _DEFAULT_DEV_CORS_ORIGINS)
+        allow_credentials = settings.cors_allow_credentials
+        allow_methods = settings.cors_allow_methods
+        allow_headers = settings.cors_allow_headers
+        expose_headers = settings.cors_expose_headers
+        max_age = settings.cors_max_age
         if max_age < 0:
             raise ValueError("CORS_MAX_AGE must be >= 0.")
 
@@ -260,12 +259,15 @@ app.add_middleware(
 
 @app.middleware("http")
 async def add_api_security_headers(request: Request, call_next):
-    response = await call_next(request)
+    await _RATE_LIMITER.enforce(request)
+    response = await request_tracing_middleware(request, call_next)
     if request.url.path.startswith("/api/"):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=()"
     return response
 
 
@@ -425,6 +427,7 @@ def _try_apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
     Returns True on success and False when falling back to the original file.
     """
     try:
+        settings = _CONFIG_SERVICE.snapshot()
         # Keep the speech band and reduce stationary noise
         # efficiently for long files before the diarization/transcription step.
         (
@@ -435,9 +438,9 @@ def _try_apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
                 ac=1,
                 ar=16000,
                 af=(
-                    f"highpass=f={SPEECH_BAND_LOW_HZ},"
-                    f"lowpass=f={SPEECH_BAND_HIGH_HZ},"
-                    f"afftdn=nf={NOISE_FLOOR_DB}"
+                    f"highpass=f={settings.speech_band_low_hz},"
+                    f"lowpass=f={settings.speech_band_high_hz},"
+                    f"afftdn=nf={settings.noise_floor_db}"
                 ),
             )
             .run(overwrite_output=True, quiet=True)
@@ -476,7 +479,7 @@ def _write_manifest(job_dir: str, manifest: Dict[str, Any]) -> None:
 def _upload_dir(user_id: str, upload_id: str) -> str:
     """Return the staging directory for a chunked upload session."""
     safe_uid = _sanitize_name(upload_id, "upload_id")
-    return _safe_join(BASE_DIR, user_id, _UPLOADS_SUBDIR, safe_uid)
+    return _safe_join(_CONFIG_SERVICE.snapshot().base_dir, user_id, _UPLOADS_SUBDIR, safe_uid)
 
 def _read_upload_state(upload_directory: str) -> Dict[str, Any]:
     p = os.path.join(upload_directory, "upload_state.json")
@@ -539,7 +542,7 @@ def _estimate_step_seconds(
     provider : str
         LLM provider name; affects the summarize estimate.
     """
-    r = _ESTIMATE_RATES
+    r = _CONFIG_SERVICE.snapshot().estimates.model_dump()
     if step == "transcribe":
         raw = r["transcribe_sec_per_audio_min"] * audio_duration_min
         raw += r["denoise_sec_per_audio_min"] * audio_duration_min
@@ -579,9 +582,10 @@ def _fire_webhook(url: str, payload: Dict[str, Any]) -> None:
             "Content-Type": "application/json",
             "User-Agent": "RecordNote-Webhook/1.0",
         }
-        if _WEBHOOK_SECRET:
+        webhook_secret = _CONFIG_SERVICE.snapshot().webhook_secret
+        if webhook_secret:
             sig = hmac.new(
-                _WEBHOOK_SECRET.encode("utf-8"), body, hashlib.sha256
+                webhook_secret.encode("utf-8"), body, hashlib.sha256
             ).hexdigest()
             headers["X-RecordNote-Signature"] = f"sha256={sig}"
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")

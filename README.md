@@ -253,9 +253,33 @@ ESTIMATE_SUMMARIZE_OLLAMA_RATE=30
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
+Production example:
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips='*'
+```
+
 The interactive API documentation is available at:
 - **Swagger UI:** `http://localhost:8000/docs`
 - **ReDoc:** `http://localhost:8000/redoc`
+
+### Runtime Configuration API (secured)
+
+- `GET /api/v1/config`
+- `PUT /api/v1/config`
+- `POST /api/v1/config/reload`
+
+Use `Authorization: Bearer <CONFIG_ADMIN_TOKEN>` or `X-Config-Token: <CONFIG_ADMIN_TOKEN>`.
+
+### Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+coverage run -m pytest && coverage report -m
+```
+
+See `docs/architecture_and_operations.md` for deployment, systemd, nginx, ngrok, WSL workflow, and security hardening guidance.
 
 ---
 
