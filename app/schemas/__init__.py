@@ -1,0 +1,41 @@
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    ForgotPasswordRequest,
+    LoginRequest,
+    RefreshRequest,
+    RegisterRequest,
+    ResetPasswordRequest,
+)
+from app.schemas.pipeline import (
+    ChatMessage,
+    ChatRequest,
+    ChunkedUploadCompleteRequest,
+    ChunkedUploadInitRequest,
+    DeleteJobsRequest,
+    FlashcardsRequest,
+    RetranscribeRequest,
+    SaveTranscriptRequest,
+    SummarizeRequest,
+    TranslateRequest,
+    VisualizeRequest,
+)
+
+__all__ = [
+    "ChangePasswordRequest",
+    "ForgotPasswordRequest",
+    "LoginRequest",
+    "RefreshRequest",
+    "RegisterRequest",
+    "ResetPasswordRequest",
+    "ChatMessage",
+    "ChatRequest",
+    "ChunkedUploadCompleteRequest",
+    "ChunkedUploadInitRequest",
+    "DeleteJobsRequest",
+    "FlashcardsRequest",
+    "RetranscribeRequest",
+    "SaveTranscriptRequest",
+    "SummarizeRequest",
+    "TranslateRequest",
+    "VisualizeRequest",
+]

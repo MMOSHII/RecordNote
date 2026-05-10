@@ -22,7 +22,6 @@ import traceback
 import contextlib
 import datetime
 import logging
-from dataclasses import dataclass
 import ffmpeg
 from filelock import FileLock, Timeout
 from typing import Optional, Dict, Any, List, Literal
@@ -35,12 +34,31 @@ import hashlib
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Header, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field, field_validator
 
 import auth
 from app.api.config import router as config_router
+from app.core.cors import build_cors_config
 from app.core.dependencies import get_config_service, get_rate_limiter
 from app.core.logging import configure_logging, request_tracing_middleware
+from app.schemas import (
+    ChangePasswordRequest,
+    ChatRequest,
+    ChunkedUploadCompleteRequest,
+    ChunkedUploadInitRequest,
+    DeleteJobsRequest,
+    FlashcardsRequest,
+    ForgotPasswordRequest,
+    LoginRequest,
+    RefreshRequest,
+    RegisterRequest,
+    ResetPasswordRequest,
+    RetranscribeRequest,
+    SaveTranscriptRequest,
+    SummarizeRequest,
+    TranslateRequest,
+    VisualizeRequest,
+)
+from app.services.transcription_pipeline import TranscriptionPipelineService
 
 # =========================================================
 # CONFIGURATION
@@ -74,16 +92,6 @@ _ESTIMATE_RATES: Dict[str, float] = _SETTINGS.estimates.model_dump()
 _CLOUD_PROVIDERS = {"openai", "anthropic", "groq", "google", "gemini"}
 logger = logging.getLogger(__name__)
 
-_COMMON_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-_DEFAULT_DEV_CORS_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "http://localhost:4173",
-    "http://127.0.0.1:4173",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
-
 # Files produced per job folder:
 #   <base>.wav
 #   <base>.json
@@ -92,17 +100,6 @@ _DEFAULT_DEV_CORS_ORIGINS = [
 #   <base>_final_summary.txt
 #   <base>_final_summary.html
 #   manifest.json
-
-@dataclass(frozen=True)
-class PreparedAudio:
-    wav_name: str
-    wav_path: str
-    denoised_wav_name: str
-    denoised_wav_path: str
-    noise_reduction_applied: bool
-    audio_for_transcription: str
-    convert_seconds: float
-
 
 def _parse_api_tokens(env_val: Optional[str]) -> Dict[str, str]:
     """
@@ -174,99 +171,9 @@ app = FastAPI(
 app.include_router(config_router)
 
 
-def _parse_bool_env(var_name: str, default: bool) -> bool:
-    """Parse a boolean environment variable with a safe default."""
-    raw = os.getenv(var_name)
-    if raw is None:
-        return default
-    value = raw.strip().lower()
-    if value in {"1", "true", "yes", "on"}:
-        return True
-    if value in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{var_name} must be a boolean value.")
-
-
-def _parse_csv_env(var_name: str, default: List[str]) -> List[str]:
-    """Parse comma-separated env values and trim whitespace."""
-    raw = os.getenv(var_name)
-    if raw is None or not raw.strip():
-        return list(default)
-    parsed = [item.strip() for item in raw.split(",") if item.strip()]
-    if not parsed:
-        raise ValueError(f"{var_name} must contain at least one non-empty value.")
-    return parsed
-
-
-def _build_cors_config() -> Dict[str, Any]:
-    """
-    Build CORS middleware settings from environment variables.
-
-    This keeps CORS strict by default in production and convenient in
-    development.  In production, wildcard origins are explicitly rejected.
-    """
-    settings = _CONFIG_SERVICE.snapshot()
-    app_env = settings.app_env
-    is_production = app_env in {"production", "prod"}
-
-    try:
-        origins = settings.cors_allow_origins or ([] if is_production else _DEFAULT_DEV_CORS_ORIGINS)
-        allow_credentials = settings.cors_allow_credentials
-        allow_methods = settings.cors_allow_methods
-        allow_headers = settings.cors_allow_headers
-        expose_headers = settings.cors_expose_headers
-        max_age = settings.cors_max_age
-        if max_age < 0:
-            raise ValueError("CORS_MAX_AGE must be >= 0.")
-
-        # OPTIONS is required for browser preflight checks.
-        if not any(method.upper() == "OPTIONS" for method in allow_methods):
-            allow_methods.append("OPTIONS")
-
-        # Prevent insecure/invalid credential + wildcard configuration.
-        if "*" in origins:
-            if is_production:
-                raise ValueError("CORS_ALLOW_ORIGINS cannot include '*' in production.")
-            if allow_credentials:
-                raise ValueError(
-                    "CORS_ALLOW_ORIGINS='*' cannot be used when CORS_ALLOW_CREDENTIALS=true."
-                )
-
-        if not origins:
-            logger.warning(
-                "CORS is enabled with no allowed origins; browser cross-origin requests will be blocked."
-            )
-
-        return {
-            "allow_origins": origins,
-            "allow_credentials": allow_credentials,
-            "allow_methods": allow_methods,
-            "allow_headers": allow_headers,
-            "expose_headers": expose_headers,
-            "max_age": max_age,
-        }
-    except Exception as exc:
-        # In production we fail fast to avoid silently running with unsafe CORS.
-        if is_production:
-            raise RuntimeError(f"Invalid production CORS configuration: {exc}") from exc
-
-        logger.warning(
-            "Invalid CORS configuration (%s). Falling back to safe development defaults.",
-            exc,
-        )
-        return {
-            "allow_origins": _DEFAULT_DEV_CORS_ORIGINS,
-            "allow_credentials": True,
-            "allow_methods": _COMMON_HTTP_METHODS,
-            "allow_headers": ["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
-            "expose_headers": [],
-            "max_age": 600,
-        }
-
-
 app.add_middleware(
     CORSMiddleware,
-    **_build_cors_config(),
+    **build_cors_config(_CONFIG_SERVICE.snapshot(), logger),
 )
 
 @app.middleware("http")
@@ -397,12 +304,6 @@ def _safe_file_suffix(raw_filename: Optional[str]) -> str:
     return f".{safe}" if safe else ".audio"
 
 
-def _build_safe_stem(raw_filename: Optional[str], default: str = "recording") -> str:
-    original_stem = os.path.splitext(raw_filename or default)[0]
-    safe_stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in original_stem).strip("_")
-    return safe_stem or default
-
-
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -467,81 +368,6 @@ def _try_apply_noise_reduction(input_wav: str, output_wav: str) -> bool:
     except Exception:
         traceback.print_exc()
         return False
-
-
-def _prepare_audio_for_transcription(job_dir: str, safe_stem: str, tmp_path: str) -> PreparedAudio:
-    t_convert = time.monotonic()
-    wav_name = f"{safe_stem}.wav"
-    wav_path = _safe_join(job_dir, wav_name)
-    ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
-        overwrite_output=True, quiet=True
-    )
-    os.remove(tmp_path)
-
-    denoised_wav_name = f"{safe_stem}_denoised.wav"
-    denoised_wav_path = _safe_join(job_dir, denoised_wav_name)
-    noise_reduction_applied = _try_apply_noise_reduction(wav_path, denoised_wav_path)
-    audio_for_transcription = denoised_wav_path if noise_reduction_applied else wav_path
-    convert_seconds = round(time.monotonic() - t_convert, 2)
-
-    return PreparedAudio(
-        wav_name=wav_name,
-        wav_path=wav_path,
-        denoised_wav_name=denoised_wav_name,
-        denoised_wav_path=denoised_wav_path,
-        noise_reduction_applied=noise_reduction_applied,
-        audio_for_transcription=audio_for_transcription,
-        convert_seconds=convert_seconds,
-    )
-
-
-def _run_transcription(job_dir: str, safe_stem: str, audio_for_transcription: str, transcribe_lang: Optional[str]) -> Dict[str, Any]:
-    json_name = _safe_join(job_dir, f"{safe_stem}.json")
-    txt_name = _safe_join(job_dir, f"{safe_stem}.txt")
-    logger.info("Starting transcription", extra={"file_name": safe_stem})
-    t_transcribe = time.monotonic()
-    diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
-    json_to_txt(json_name, txt_name)
-    transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
-    return {
-        "json_name": json_name,
-        "txt_name": txt_name,
-        "transcribe_seconds": transcribe_seconds,
-    }
-
-
-def _build_manifest_payload(
-    user_id: str,
-    folder_name: str,
-    safe_stem: str,
-    prepared: PreparedAudio,
-    transcript_paths: Dict[str, Any],
-    elapsed: Dict[str, float],
-) -> Dict[str, Any]:
-    return {
-        "folder_name": folder_name,
-        "file_name": safe_stem,
-        "user_id": user_id,
-        "created_at": _now_iso(),
-        "updated_at": _now_iso(),
-        "status": {
-            "transcribe": "done",
-            "summarize": "pending",
-            "visualize": "pending",
-            "translate": "pending",
-        },
-        "files": {
-            "audio": prepared.wav_name,
-            "audio_denoised": prepared.denoised_wav_name if prepared.noise_reduction_applied else None,
-            "transcript_txt": os.path.basename(transcript_paths["txt_name"]),
-            "transcript_json": os.path.basename(transcript_paths["json_name"]),
-        },
-        "audio_processing": {
-            "noise_reduction_applied": prepared.noise_reduction_applied,
-            "transcription_source": os.path.basename(prepared.audio_for_transcription),
-        },
-        "elapsed": elapsed,
-    }
 
 
 # =========================================================
@@ -735,154 +561,6 @@ def _summary_to_html(title: str, summary_text: str) -> str:
   </div>
 </body>
 </html>"""
-
-
-# =========================================================
-# REQUEST MODELS
-# =========================================================
-
-class SummarizeRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-    provider: str = "ollama"
-    model: Optional[str] = None
-    api_key: Optional[str] = None
-
-
-class VisualizeRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-
-
-class TranslateRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-    source_language: str
-    target_language: str
-    ct2_model: Optional[str] = None
-    files: Optional[List[Literal["json", "txt", "summary_txt"]]] = None
-
-
-class SaveTranscriptRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-    transcript_data: List[Dict[str, Any]] = Field(default_factory=list)
-
-
-class DeleteJobsRequest(BaseModel):
-    google_token: str
-    folder_names: List[str]
-
-
-class RetranscribeRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-    transcribe_lang: Optional[str] = None
-
-
-class ChunkedUploadInitRequest(BaseModel):
-    google_token: str
-    filename: str
-    total_chunks: int
-    file_size: Optional[int] = None
-    transcribe_lang: Optional[str] = None
-
-
-class ChunkedUploadCompleteRequest(BaseModel):
-    google_token: str
-    upload_id: str
-    transcribe_lang: Optional[str] = None
-    webhook_url: Optional[str] = None
-
-
-# ---- auth request models --------------------------------
-
-class RegisterRequest(BaseModel):
-    name: str
-    email: EmailStr
-    password: str
-
-    @field_validator("name")
-    @classmethod
-    def name_not_empty(cls, v: str) -> str:
-        if not v.strip():
-            raise ValueError("Name must not be empty.")
-        return v.strip()
-
-    @field_validator("password")
-    @classmethod
-    def password_length(cls, v: str) -> str:
-        if len(v) < 8:
-            raise ValueError("Password must be at least 8 characters.")
-        return v
-
-
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
-
-
-class ForgotPasswordRequest(BaseModel):
-    email: EmailStr
-
-
-class ResetPasswordRequest(BaseModel):
-    token: str
-    new_password: str
-
-    @field_validator("new_password")
-    @classmethod
-    def password_length(cls, v: str) -> str:
-        if len(v) < 8:
-            raise ValueError("Password must be at least 8 characters.")
-        return v
-
-
-class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str
-
-    @field_validator("new_password")
-    @classmethod
-    def password_length(cls, v: str) -> str:
-        if len(v) < 8:
-            raise ValueError("Password must be at least 8 characters.")
-        return v
-
-
-class RefreshRequest(BaseModel):
-    refresh_token: str
-
-
-class FlashcardsRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-    provider: str = "ollama"
-    model: Optional[str] = None
-    api_key: Optional[str] = None
-    count: int = Field(default=10, ge=1, le=100)
-
-
-class ChatMessage(BaseModel):
-    role: str
-    content: str
-
-
-class ChatRequest(BaseModel):
-    google_token: str
-    folder_name: str
-    file_name: str
-    question: str = Field(min_length=1)
-    provider: str = "ollama"
-    model: Optional[str] = None
-    api_key: Optional[str] = None
-    history: Optional[List[ChatMessage]] = None
 
 
 # =========================================================
@@ -1155,6 +833,15 @@ from utils import (
 )
 from utils.translate import resolve_flores200
 
+_PIPELINE_SERVICE = TranscriptionPipelineService(
+    safe_join=_safe_join,
+    now_iso=_now_iso,
+    apply_noise_reduction=_try_apply_noise_reduction,
+    diarize_and_transcribe=diarize_and_transcribe,
+    json_to_txt=json_to_txt,
+    logger=logger,
+)
+
 
 @app.post("/api/v1/transcribe")
 async def transcribe_audio(
@@ -1174,7 +861,7 @@ async def transcribe_audio(
     try:
         user_id = _resolve_user(google_token)
 
-        safe_stem = _build_safe_stem(file.filename)
+        safe_stem = _PIPELINE_SERVICE.build_safe_stem(file.filename)
         folder_name = f"{safe_stem}_{int(time.time())}"
 
         job_dir = _safe_join(BASE_DIR, user_id, folder_name)
@@ -1186,8 +873,8 @@ async def transcribe_audio(
         with open(tmp_path, "wb") as f_out:
             shutil.copyfileobj(file.file, f_out)
 
-        prepared = _prepare_audio_for_transcription(job_dir, safe_stem, tmp_path)
-        transcript_result = _run_transcription(
+        prepared = _PIPELINE_SERVICE.prepare_audio_for_transcription(job_dir, safe_stem, tmp_path)
+        transcript_result = _PIPELINE_SERVICE.run_transcription(
             job_dir=job_dir,
             safe_stem=safe_stem,
             audio_for_transcription=prepared.audio_for_transcription,
@@ -1199,7 +886,7 @@ async def transcribe_audio(
             "transcribe_seconds": transcript_result["transcribe_seconds"],
         }
 
-        manifest = _build_manifest_payload(
+        manifest = _PIPELINE_SERVICE.build_manifest_payload(
             user_id=user_id,
             folder_name=folder_name,
             safe_stem=safe_stem,
@@ -1407,7 +1094,7 @@ async def upload_init(req: ChunkedUploadInitRequest):
 
         orig_filename = req.filename or "recording"
         orig_suffix = _safe_file_suffix(orig_filename)
-        safe_stem = _build_safe_stem(orig_filename)
+        safe_stem = _PIPELINE_SERVICE.build_safe_stem(orig_filename)
 
         upload_id = f"up_{uuid.uuid4().hex}"
         upload_directory = _upload_dir(user_id, upload_id)
@@ -1636,8 +1323,8 @@ async def upload_complete(
         shutil.rmtree(upload_directory, ignore_errors=True)
         assemble_seconds = round(time.monotonic() - t_assemble, 2)
 
-        prepared = _prepare_audio_for_transcription(job_dir, safe_stem, tmp_path)
-        transcript_result = _run_transcription(
+        prepared = _PIPELINE_SERVICE.prepare_audio_for_transcription(job_dir, safe_stem, tmp_path)
+        transcript_result = _PIPELINE_SERVICE.run_transcription(
             job_dir=job_dir,
             safe_stem=safe_stem,
             audio_for_transcription=prepared.audio_for_transcription,
@@ -1650,7 +1337,7 @@ async def upload_complete(
             "transcribe_seconds": transcript_result["transcribe_seconds"],
         }
 
-        manifest = _build_manifest_payload(
+        manifest = _PIPELINE_SERVICE.build_manifest_payload(
             user_id=user_id,
             folder_name=folder_name,
             safe_stem=safe_stem,
