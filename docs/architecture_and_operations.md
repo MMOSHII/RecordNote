@@ -6,8 +6,10 @@
 RecordNote/
 ├── app/
 │   ├── api/                 # HTTP routers/controllers
-│   └── core/                # config, logging, dependencies, cross-cutting concerns
-├── main.py                  # FastAPI app composition + legacy endpoints
+│   ├── core/                # config, logging, dependencies, cors, cross-cutting concerns
+│   ├── schemas/             # request/response models grouped by domain
+│   └── services/            # focused business services (transcription pipeline, etc.)
+├── main.py                  # FastAPI app composition + endpoint wiring
 ├── utils/                   # business workflows (transcribe, summarize, translate, etc)
 ├── tools/                   # export/utility modules
 ├── tests/
