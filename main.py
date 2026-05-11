@@ -39,6 +39,7 @@ import auth
 from app.api.config import router as config_router
 from app.core.cors import build_cors_config
 from app.core.dependencies import get_config_service, get_rate_limiter
+from app.core.llm_errors import LLMProviderError, llm_provider_error_to_response
 from app.core.logging import configure_logging, request_tracing_middleware
 from app.schemas import (
     ChangePasswordRequest,
@@ -169,6 +170,11 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 app.include_router(config_router)
+
+
+@app.exception_handler(LLMProviderError)
+async def handle_llm_provider_error(_: Request, exc: LLMProviderError):
+    return llm_provider_error_to_response(exc)
 
 
 app.add_middleware(

@@ -5,6 +5,8 @@ import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from app.core.llm_errors import normalize_provider_exception
+
 
 # =============================
 # LLM Provider Abstraction
@@ -84,12 +86,17 @@ class GeminiProvider(LLMProvider):
     def __init__(self, model: str = "gemini-2.0-flash", api_key: str | None = None):
         import google.generativeai as genai
 
+        self._provider_name = "gemini"
+        self._model_name = model
         genai.configure(api_key=api_key or os.getenv("GOOGLE_API_KEY"))
         self.model = genai.GenerativeModel(model)
 
     def ask(self, prompt: str) -> str:
-        r = self.model.generate_content(prompt)
-        return r.text
+        try:
+            r = self.model.generate_content(prompt)
+            return r.text
+        except Exception as exc:
+            raise normalize_provider_exception(self._provider_name, self._model_name, exc) from exc
 
 
 class GroqProvider(LLMProvider):
