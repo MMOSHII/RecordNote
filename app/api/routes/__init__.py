@@ -1,0 +1,25 @@
+from app.api.config import router as config_router
+from app.api.routes.auth_routes import router as auth_router
+from app.api.routes.chat_routes import router as chat_router
+from app.api.routes.flashcard_routes import router as flashcard_router
+from app.api.routes.history_routes import router as history_router
+from app.api.routes.summary_routes import router as summary_router
+from app.api.routes.transcription_routes import router as transcription_router
+from app.api.routes.translation_routes import router as translation_router
+from app.api.routes.upload_routes import router as upload_router
+from app.api.routes.visualization_routes import router as visualization_router
+
+ALL_ROUTERS = [
+    config_router,
+    auth_router,
+    transcription_router,
+    upload_router,
+    translation_router,
+    summary_router,
+    visualization_router,
+    flashcard_router,
+    chat_router,
+    history_router,
+]
+
+__all__ = ["ALL_ROUTERS"]

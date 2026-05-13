@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import time
 import uuid
 from contextvars import ContextVar
+from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
+from queue import Queue
 from typing import Callable
 
 from fastapi import Request
@@ -14,6 +17,7 @@ from app.core.config import AppSettings
 
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="")
+_listener: QueueListener | None = None
 
 
 class JsonFormatter(logging.Formatter):
@@ -31,16 +35,45 @@ class JsonFormatter(logging.Formatter):
 
 
 def configure_logging(settings: AppSettings) -> None:
+    global _listener
+
+    if _listener:
+        _listener.stop()
+        _listener = None
+
     root = logging.getLogger()
     root.handlers.clear()
 
     level = getattr(logging, settings.log_level.upper(), logging.INFO)
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setLevel(level)
-    handler.setFormatter(JsonFormatter() if settings.log_json else logging.Formatter("%(asctime)s %(levelname)s %(name)s - %(message)s"))
+    formatter: logging.Formatter = (
+        JsonFormatter()
+        if settings.log_json
+        else logging.Formatter("%(asctime)s %(levelname)s %(name)s - %(message)s")
+    )
 
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setLevel(level)
+    stream_handler.setFormatter(formatter)
+
+    log_dir = os.path.dirname(settings.log_file_path)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+    file_handler = RotatingFileHandler(
+        settings.log_file_path,
+        maxBytes=max(1, settings.log_max_bytes),
+        backupCount=max(1, settings.log_backup_count),
+        encoding="utf-8",
+    )
+    file_handler.setLevel(level)
+    file_handler.setFormatter(formatter)
+
+    queue: Queue = Queue(-1)
+    queue_handler = QueueHandler(queue)
     root.setLevel(level)
-    root.addHandler(handler)
+    root.addHandler(queue_handler)
+
+    _listener = QueueListener(queue, stream_handler, file_handler, respect_handler_level=True)
+    _listener.start()
 
 
 async def request_tracing_middleware(request: Request, call_next: Callable):

@@ -60,6 +60,9 @@ class AppSettings(BaseModel):
 
     log_level: str = "INFO"
     log_json: bool = True
+    log_file_path: str = "logs/recordnote.log"
+    log_max_bytes: int = 5_242_880
+    log_backup_count: int = 5
 
     estimates: EstimateRates = Field(default_factory=EstimateRates)
 
@@ -149,6 +152,9 @@ def _load_from_env() -> AppSettings:
             rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "120")),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_json=_parse_bool("LOG_JSON", True),
+            log_file_path=os.getenv("LOG_FILE_PATH", "logs/recordnote.log"),
+            log_max_bytes=int(os.getenv("LOG_MAX_BYTES", "5242880")),
+            log_backup_count=int(os.getenv("LOG_BACKUP_COUNT", "5")),
             estimates=EstimateRates(
                 transcribe_sec_per_audio_min=float(os.getenv("ESTIMATE_TRANSCRIBE_RATE", "90")),
                 transcribe_min_sec=float(os.getenv("ESTIMATE_TRANSCRIBE_MIN", "10")),

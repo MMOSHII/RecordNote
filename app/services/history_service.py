@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from typing import Any, Dict, Optional
+
+from fastapi import HTTPException
+
+from app.core.config import RuntimeConfigService
+from app.core.constants import FILE_KEY_MAP
+from app.services.manifest_service import ManifestService
+from app.utils.language_utils import detect_job_language
+from app.utils.path_utils import safe_join, sanitize_name
+
+
+class HistoryService:
+    def __init__(self, *, config_service: RuntimeConfigService, manifest_service: ManifestService) -> None:
+        self._config_service = config_service
+        self._manifest_service = manifest_service
+
+    @staticmethod
+    def _detect_dominant_language(json_path: str):
+        from utils import detect_dominant_language
+
+        return detect_dominant_language(json_path)
+
+    def delete_jobs(self, *, user_id: str, folder_names: list[str]) -> Dict[str, Any]:
+        if not folder_names:
+            raise HTTPException(status_code=400, detail="folder_names must not be empty.")
+        deleted: list[str] = []
+        not_found: list[str] = []
+        for raw_name in folder_names:
+            folder_name = sanitize_name(raw_name, "folder_name")
+            job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, folder_name)
+            if not os.path.isdir(job_dir):
+                not_found.append(folder_name)
+                continue
+            shutil.rmtree(job_dir)
+            deleted.append(folder_name)
+        return {"deleted": deleted, "not_found": not_found}
+
+    def list_history(self, *, user_id: str) -> Dict[str, Any]:
+        user_root = safe_join(self._config_service.snapshot().base_dir, user_id)
+        if not os.path.exists(user_root):
+            return {"jobs": []}
+        jobs: list[Dict[str, Any]] = []
+        for folder in sorted(os.listdir(user_root), reverse=True):
+            job_dir = os.path.join(user_root, folder)
+            if not os.path.isdir(job_dir):
+                continue
+            if not os.path.exists(os.path.join(job_dir, "manifest.json")):
+                continue
+            try:
+                jobs.append(self._manifest_service.read(job_dir))
+            except Exception:
+                continue
+        return {"jobs": jobs}
+
+    def get_job(self, *, user_id: str, folder_name: str) -> Dict[str, Any]:
+        job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, sanitize_name(folder_name, "folder_name"))
+        manifest = self._manifest_service.read(job_dir)
+        detected_source_language = ""
+        file_name = manifest.get("file_name")
+        if file_name:
+            detected_source_language = detect_job_language(
+                job_dir=job_dir,
+                file_name=file_name,
+                safe_join=safe_join,
+                detect_dominant_language=self._detect_dominant_language,
+            )
+        return {**manifest, "detected_source_language": detected_source_language}
+
+    def resolve_download(
+        self,
+        *,
+        user_id: str,
+        folder_name: str,
+        file_type: str,
+        lang_pair: Optional[str],
+    ) -> Dict[str, str]:
+        job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, sanitize_name(folder_name, "folder_name"))
+        manifest = self._manifest_service.read(job_dir)
+        mf_key = FILE_KEY_MAP[file_type]
+        if lang_pair:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_]{0,38}_to_[a-z0-9][a-z0-9_]{0,38}", lang_pair):
+                raise HTTPException(status_code=400, detail="Invalid lang_pair value.")
+            translations = manifest.get("translations", {})
+            if lang_pair not in translations:
+                raise HTTPException(status_code=404, detail=f"Translation '{lang_pair}' not found.")
+            raw_filename = translations[lang_pair].get(mf_key)
+            if not raw_filename:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"'{file_type}' is not available for translation '{lang_pair}'.",
+                )
+        else:
+            raw_filename = manifest.get("files", {}).get(mf_key)
+            if not raw_filename:
+                raise HTTPException(status_code=404, detail=f"{file_type} is not available yet.")
+        filename = sanitize_name(raw_filename, "filename")
+        file_path = safe_join(job_dir, filename)
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail="File not found on disk.")
+        return {"file_path": file_path, "filename": os.path.basename(file_path)}
