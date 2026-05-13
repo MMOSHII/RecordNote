@@ -330,13 +330,15 @@ def _extract_json(text: str) -> dict:
 # Save
 # =============================
 def save_results(base: str, file_path, chunks, final_summary, json_summary): 
-    out = Path(file_path) 
-    out.mkdir(exist_ok=True)
-    (out / f"{base}_chunk_summary.txt").write_text(
+    out = Path(file_path).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    safe_base = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(base)).strip("_") or "summary"
+    safe_base = Path(safe_base).name
+    (out / f"{safe_base}_chunk_summary.txt").write_text(
         "\n\n".join(chunks), encoding="utf-8"
     )
-    (out / f"{base}_final_summary.txt").write_text(final_summary, encoding="utf-8")
-    (out / f"{base}_summary.json").write_text(
+    (out / f"{safe_base}_final_summary.txt").write_text(final_summary, encoding="utf-8")
+    (out / f"{safe_base}_summary.json").write_text(
         json.dumps(json_summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
