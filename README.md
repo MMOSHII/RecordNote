@@ -46,35 +46,21 @@
 
 ```
 RecordNote/
-├── main.py                   # FastAPI application — all HTTP endpoints
-├── auth.py                   # SQLite-backed auth: JWT, bcrypt, password reset
-├── setup_models.py           # One-stop model downloader (Whisper, CT2, GGUF, Ollama)
-├── requirements.txt
-├── .env.example
-│
-├── utils/
-│   ├── transcribe.py         # faster-whisper singleton loader
-│   ├── speaker_diarization.py# VAD + Resemblyzer + AgglomerativeClustering
-│   ├── translate.py          # CTranslate2 / NLLB-200 translator
-│   ├── summarize_conv.py     # Multi-provider LLM pipeline + provider factory
-│   └── fix_transcribe.py     # LLM-based transcript correction CLI
-│
-├── tools/
-│   ├── fetch_youtube_mp3.py  # YouTube → WAV downloader
-│   ├── json2srt.py           # JSON transcript → SRT subtitles
-│   ├── json2txt.py           # JSON transcript → plain text
-│   └── visualized_diarization.py  # Speaker timeline chart
-│
-└── Data/                     # Created at runtime — one folder per job
-    └── <user_id>/
-        └── <recording>_<timestamp>/
-            ├── recording.wav
-            ├── recording.json   # Diarized + timestamped transcript
-            ├── recording.txt    # Readable plain text
-            ├── recording.png    # Speaker timeline
-            ├── recording_final_summary.txt
-            ├── recording_final_summary.html
-            └── manifest.json
+├── main.py                      # FastAPI bootstrap: lifespan, middleware, router registration
+├── auth.py                      # SQLite-backed auth: JWT, bcrypt, password reset
+├── setup_models.py
+├── app/
+│   ├── api/
+│   │   ├── dependencies/        # DI providers for services
+│   │   ├── config.py            # Runtime config endpoints
+│   │   └── routes/              # Domain routers (auth/upload/transcribe/...)
+│   ├── services/                # Business logic per domain
+│   ├── core/                    # Config, logging, rate limit, constants, shared exceptions
+│   ├── utils/                   # Path/file/language/validation helpers
+│   └── schemas/                 # Pydantic request models
+├── utils/                       # Model/runtime utilities (transcribe/translate/LLM providers)
+├── tools/                       # Conversion and visualization tooling
+└── Data/                        # Runtime job artifacts
 ```
 
 ---
