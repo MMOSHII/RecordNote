@@ -46,35 +46,21 @@
 
 ```
 RecordNote/
-├── main.py                   # FastAPI application — all HTTP endpoints
-├── auth.py                   # SQLite-backed auth: JWT, bcrypt, password reset
-├── setup_models.py           # One-stop model downloader (Whisper, CT2, GGUF, Ollama)
-├── requirements.txt
-├── .env.example
-│
-├── utils/
-│   ├── transcribe.py         # faster-whisper singleton loader
-│   ├── speaker_diarization.py# VAD + Resemblyzer + AgglomerativeClustering
-│   ├── translate.py          # CTranslate2 / NLLB-200 translator
-│   ├── summarize_conv.py     # Multi-provider LLM pipeline + provider factory
-│   └── fix_transcribe.py     # LLM-based transcript correction CLI
-│
-├── tools/
-│   ├── fetch_youtube_mp3.py  # YouTube → WAV downloader
-│   ├── json2srt.py           # JSON transcript → SRT subtitles
-│   ├── json2txt.py           # JSON transcript → plain text
-│   └── visualized_diarization.py  # Speaker timeline chart
-│
-└── Data/                     # Created at runtime — one folder per job
-    └── <user_id>/
-        └── <recording>_<timestamp>/
-            ├── recording.wav
-            ├── recording.json   # Diarized + timestamped transcript
-            ├── recording.txt    # Readable plain text
-            ├── recording.png    # Speaker timeline
-            ├── recording_final_summary.txt
-            ├── recording_final_summary.html
-            └── manifest.json
+├── main.py                      # FastAPI bootstrap: lifespan, middleware, router registration
+├── auth.py                      # SQLite-backed auth: JWT, bcrypt, password reset
+├── setup_models.py
+├── app/
+│   ├── api/
+│   │   ├── dependencies/        # DI providers for services
+│   │   ├── config.py            # Runtime config endpoints
+│   │   └── routes/              # Domain routers (auth/upload/transcribe/...)
+│   ├── services/                # Business logic per domain
+│   ├── core/                    # Config, logging, rate limit, constants, shared exceptions
+│   ├── utils/                   # Path/file/language/validation helpers
+│   └── schemas/                 # Pydantic request models
+├── utils/                       # Model/runtime utilities (transcribe/translate/LLM providers)
+├── tools/                       # Conversion and visualization tooling
+└── Data/                        # Runtime job artifacts
 ```
 
 ---
@@ -253,9 +239,33 @@ ESTIMATE_SUMMARIZE_OLLAMA_RATE=30
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
+Production example:
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips='*'
+```
+
 The interactive API documentation is available at:
 - **Swagger UI:** `http://localhost:8000/docs`
 - **ReDoc:** `http://localhost:8000/redoc`
+
+### Runtime Configuration API (secured)
+
+- `GET /api/v1/config`
+- `PUT /api/v1/config`
+- `POST /api/v1/config/reload`
+
+Use `Authorization: Bearer <CONFIG_ADMIN_TOKEN>` or `X-Config-Token: <CONFIG_ADMIN_TOKEN>`.
+
+### Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+coverage run -m pytest && coverage report -m
+```
+
+See `docs/architecture_and_operations.md` for deployment, systemd, nginx, ngrok, WSL workflow, and security hardening guidance.
 
 ---
 
