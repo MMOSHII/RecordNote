@@ -40,6 +40,13 @@ class ChatbotService:
             limit=limit,
         )
 
+    def create_session(self, *, user_id: str, history_id: str, title: Optional[str]) -> Dict[str, Any]:
+        return self._conversation_memory_service.create_session(
+            user_id=user_id,
+            history_id=history_id,
+            title=title,
+        )
+
     def delete_session(self, *, user_id: str, session_id: str) -> Dict[str, Any]:
         return self._conversation_memory_service.delete_session(user_id=user_id, session_id=session_id)
 

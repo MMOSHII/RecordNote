@@ -100,6 +100,11 @@ class ChatbotMessageRequest(BaseModel):
     context_window_chars: Optional[int] = Field(default=None, ge=1000, le=100000)
 
 
+class ChatbotSessionCreateRequest(BaseModel):
+    google_token: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=120)
+
+
 class ShareCreateRequest(BaseModel):
     google_token: str
     folder_name: str

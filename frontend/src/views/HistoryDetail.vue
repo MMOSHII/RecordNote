@@ -1192,9 +1192,14 @@ const resetDetailState = () => {
   cardFlipped.value = false
   flashcardsError.value = ''
   // Reset chatbot state
-  chatMessages.value = []
-  chatInput.value = ''
-  chatError.value = ''
+  const chatState = chatbotStore.ensureHistoryState(folderName.value)
+  chatState.sessions = []
+  chatState.activeSessionId = ''
+  chatState.messages = []
+  chatState.loadingSessions = false
+  chatState.loadingMessages = false
+  chatState.sending = false
+  chatState.error = ''
   // Reset tab state
   activeTab.value = 'summary'
   activeTranscriptTab.value = 'editor'
@@ -1276,6 +1281,11 @@ const loadDetail = async () => {
   if (cached) applyCachedDetail(cached)
   
   try {
+    try {
+      await chatbotStore.loadSessions(folderName.value, { autoSelect: true })
+    } catch {
+      // Chat sessions are best-effort; continue loading page artifacts.
+    }
     const jobDetail = await getJob(folderName.value, { signal, cacheTtlMs: GET_CACHE_TTL_MS.JOB })
     manifest.value = jobDetail
     const files = jobDetail?.files || {}

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_auth_service, get_chatbot_service
-from app.schemas import ChatbotMessageRequest
+from app.schemas import ChatbotMessageRequest, ChatbotSessionCreateRequest
 from app.services.auth_service import AuthService
 from app.services.chatbot_service import ChatbotService
 
@@ -48,6 +48,19 @@ async def list_chat_sessions(
     return JSONResponse(status_code=200, content=service.list_sessions(user_id=user_id, history_id=history_id))
 
 
+@router.post("/{history_id}/session")
+async def create_chat_session(
+    history_id: str,
+    req: ChatbotSessionCreateRequest,
+    google_token: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    auth_service: AuthService = Depends(get_auth_service),
+    service: ChatbotService = Depends(get_chatbot_service),
+):
+    user_id = auth_service.resolve_user_from_auth(google_token=google_token or req.google_token, authorization=authorization)
+    return JSONResponse(status_code=200, content=service.create_session(user_id=user_id, history_id=history_id, title=req.title))
+
+
 @router.get("/session/{session_id}")
 async def get_chat_session(
     session_id: str,
@@ -75,4 +88,3 @@ async def delete_chat_session(
 ):
     user_id = auth_service.resolve_user_from_auth(google_token=google_token, authorization=authorization)
     return JSONResponse(status_code=200, content=service.delete_session(user_id=user_id, session_id=session_id))
-

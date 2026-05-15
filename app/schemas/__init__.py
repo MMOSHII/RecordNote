@@ -9,6 +9,7 @@ from app.schemas.auth import (
 from app.schemas.pipeline import (
     ChatMessage,
     ChatbotMessageRequest,
+    ChatbotSessionCreateRequest,
     ChatRequest,
     ChunkedUploadCompleteRequest,
     ChunkedUploadInitRequest,
@@ -33,6 +34,7 @@ __all__ = [
     "ResetPasswordRequest",
     "ChatMessage",
     "ChatbotMessageRequest",
+    "ChatbotSessionCreateRequest",
     "ChatRequest",
     "ChunkedUploadCompleteRequest",
     "ChunkedUploadInitRequest",
