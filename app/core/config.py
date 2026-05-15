@@ -33,6 +33,21 @@ class AppSettings(BaseModel):
     google_client_id: Optional[str] = None
     webhook_secret: Optional[str] = None
     api_tokens: str = ""
+    auth_db_path: str = "auth.db"
+    jwt_secret: str = ""
+    jwt_algorithm: str = "HS256"
+    jwt_expires_hours: int = 30 * 24
+    refresh_token_expires_days: int = 90
+    reset_token_expires_minutes: int = 60
+    username_change_cooldown_days: int = 30
+    auth_max_failed_logins: int = 5
+    auth_lockout_minutes: int = 15
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_from: str = "noreply@example.com"
+    app_base_url: str = "http://localhost:5173"
 
     cors_allow_origins: list[str] = Field(default_factory=lambda: [
         "http://localhost:3000",
@@ -135,6 +150,21 @@ def _load_from_env() -> AppSettings:
             google_client_id=os.getenv("GOOGLE_CLIENT_ID"),
             webhook_secret=os.getenv("WEBHOOK_SECRET"),
             api_tokens=os.getenv("API_TOKENS", ""),
+            auth_db_path=os.getenv("AUTH_DB_PATH", "auth.db"),
+            jwt_secret=os.getenv("JWT_SECRET", ""),
+            jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
+            jwt_expires_hours=int(os.getenv("JWT_EXPIRES_HOURS", str(30 * 24))),
+            refresh_token_expires_days=int(os.getenv("REFRESH_TOKEN_EXPIRES_DAYS", "90")),
+            reset_token_expires_minutes=int(os.getenv("RESET_TOKEN_EXPIRES_MINUTES", "60")),
+            username_change_cooldown_days=int(os.getenv("USERNAME_CHANGE_COOLDOWN_DAYS", "30")),
+            auth_max_failed_logins=int(os.getenv("AUTH_MAX_FAILED_LOGINS", "5")),
+            auth_lockout_minutes=int(os.getenv("AUTH_LOCKOUT_MINUTES", "15")),
+            smtp_host=os.getenv("SMTP_HOST", ""),
+            smtp_port=int(os.getenv("SMTP_PORT", "587")),
+            smtp_user=os.getenv("SMTP_USER", ""),
+            smtp_pass=os.getenv("SMTP_PASS", ""),
+            smtp_from=os.getenv("SMTP_FROM", "noreply@example.com"),
+            app_base_url=os.getenv("APP_BASE_URL", "http://localhost:5173"),
             cors_allow_origins=_parse_csv("CORS_ALLOW_ORIGINS", [
                 "http://localhost:3000",
                 "http://127.0.0.1:3000",

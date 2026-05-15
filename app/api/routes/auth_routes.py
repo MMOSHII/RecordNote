@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, Depends, Header
+from fastapi import APIRouter, Body, Depends, Header, Request
 from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_user_auth_service
@@ -14,23 +14,39 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 @router.post("/register", status_code=201)
 async def register(
+    request: Request,
     req: Dict[str, Any] = Body(...),
     service: UserAuthService = Depends(get_user_auth_service),
 ):
-    return JSONResponse(status_code=201, content=service.register(req))
+    return JSONResponse(
+        status_code=201,
+        content=await service.register(
+            req,
+            ip_address=(request.client.host if request.client else ""),
+            user_agent=request.headers.get("User-Agent", ""),
+        ),
+    )
 
 
 @router.post("/login")
 async def login(
+    request: Request,
     req: Dict[str, Any] = Body(...),
     service: UserAuthService = Depends(get_user_auth_service),
 ):
-    return JSONResponse(status_code=200, content=service.login(req))
+    return JSONResponse(
+        status_code=200,
+        content=await service.login(
+            req,
+            ip_address=(request.client.host if request.client else ""),
+            user_agent=request.headers.get("User-Agent", ""),
+        ),
+    )
 
 
 @router.post("/refresh")
 async def refresh_token(req: RefreshRequest, service: UserAuthService = Depends(get_user_auth_service)):
-    return JSONResponse(status_code=200, content=service.refresh(req.refresh_token))
+    return JSONResponse(status_code=200, content=await service.refresh(req.refresh_token))
 
 
 @router.post("/forgot-password", status_code=200)
@@ -38,7 +54,7 @@ async def forgot_password(
     req: ForgotPasswordRequest,
     service: UserAuthService = Depends(get_user_auth_service),
 ):
-    return JSONResponse(status_code=200, content=service.forgot_password(str(req.email)))
+    return JSONResponse(status_code=200, content=await service.forgot_password(str(req.email)))
 
 
 @router.post("/reset-password", status_code=200)
@@ -46,7 +62,7 @@ async def reset_password(
     req: ResetPasswordRequest,
     service: UserAuthService = Depends(get_user_auth_service),
 ):
-    return JSONResponse(status_code=200, content=service.reset_password(req.token, req.new_password))
+    return JSONResponse(status_code=200, content=await service.reset_password(req.token, req.new_password))
 
 
 @router.post("/change-password", status_code=200)
@@ -57,7 +73,7 @@ async def change_password(
 ):
     return JSONResponse(
         status_code=200,
-        content=service.change_password(
+        content=await service.change_password(
             authorization=authorization or "",
             current_password=req.current_password,
             new_password=req.new_password,
@@ -71,4 +87,4 @@ async def update_profile(
     authorization: Optional[str] = Header(None),
     service: UserAuthService = Depends(get_user_auth_service),
 ):
-    return JSONResponse(status_code=200, content=service.update_profile(authorization or "", req))
+    return JSONResponse(status_code=200, content=await service.update_profile(authorization or "", req))
