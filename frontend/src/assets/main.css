@@ -1,0 +1,103 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :focus-visible {
+    @apply outline-none ring-2 ring-indigo-600 ring-offset-2;
+  }
+}
+
+@layer components {
+  .motion-reveal {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.995);
+    transition-property: transform, opacity;
+    transition-duration: 520ms;
+    transition-delay: var(--reveal-delay, 0ms);
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform, opacity;
+  }
+
+  .motion-reveal.is-visible {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  .motion-interactive {
+    transition-property: transform, box-shadow, background-color, border-color, color, opacity;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    will-change: transform;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .motion-interactive:hover {
+      transform: translate3d(0, -1px, 0);
+    }
+  }
+
+  .motion-interactive:active {
+    transform: scale(0.985);
+  }
+
+  @media (pointer: coarse) {
+    .motion-interactive:active {
+      transform: scale(0.98);
+    }
+  }
+
+  .slide-left-enter-active,
+  .slide-right-enter-active {
+    @apply transition-all duration-300 [transition-timing-function:cubic-bezier(0.25,0.46,0.45,0.94)] will-change-transform;
+  }
+
+  .slide-left-leave-active,
+  .slide-right-leave-active {
+    @apply transition-all duration-200 [transition-timing-function:cubic-bezier(0.55,0,1,0.45)] will-change-transform;
+  }
+
+  .slide-left-enter-from {
+    @apply opacity-0 translate-x-6;
+  }
+
+  .slide-left-leave-to {
+    @apply opacity-0 -translate-x-6;
+  }
+
+  .slide-right-enter-from {
+    @apply opacity-0 -translate-x-6;
+  }
+
+  .slide-right-leave-to {
+    @apply opacity-0 translate-x-6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-reveal,
+  .slide-left-enter-active,
+  .slide-right-enter-active,
+  .slide-left-leave-active,
+  .slide-right-leave-active {
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+    animation-duration: 0ms !important;
+    transform: none !important;
+  }
+
+  .motion-reveal {
+    opacity: 1 !important;
+  }
+
+  .motion-interactive {
+    transition-duration: 0ms !important;
+  }
+}
+
+@layer utilities {
+  /* Lift commonly used helper text to accessible contrast against white backgrounds. */
+  .text-slate-400 {
+    color: rgb(100 116 139 / var(--tw-text-opacity, 1));
+  }
+}

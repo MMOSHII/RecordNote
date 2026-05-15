@@ -2,6 +2,9 @@
 .venv
 auth.db
 Data/
+logs/
+docs/
+deploy/
 output/
 models/
 __pycache__
