@@ -3,6 +3,8 @@ from app.api.routes.auth_routes import router as auth_router
 from app.api.routes.chat_routes import router as chat_router
 from app.api.routes.flashcard_routes import router as flashcard_router
 from app.api.routes.history_routes import router as history_router
+from app.api.routes.ollama_routes import router as ollama_router
+from app.api.routes.share_routes import router as share_router
 from app.api.routes.summary_routes import router as summary_router
 from app.api.routes.transcription_routes import router as transcription_router
 from app.api.routes.translation_routes import router as translation_router
@@ -20,6 +22,8 @@ ALL_ROUTERS = [
     flashcard_router,
     chat_router,
     history_router,
+    ollama_router,
+    share_router,
 ]
 
 __all__ = ["ALL_ROUTERS"]

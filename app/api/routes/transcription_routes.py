@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import get_auth_service, get_transcription_service
 from app.schemas import RetranscribeRequest, SaveTranscriptRequest
@@ -24,7 +25,8 @@ async def transcribe_audio(
     service: TranscriptionService = Depends(get_transcription_service),
 ):
     user_id = auth_service.resolve_user(google_token)
-    result = service.transcribe_upload(
+    result = await run_in_threadpool(
+        service.transcribe_upload,
         user_id=user_id,
         file=file,
         transcribe_lang=transcribe_lang,
@@ -41,7 +43,8 @@ async def retranscribe_audio(
     service: TranscriptionService = Depends(get_transcription_service),
 ):
     user_id = auth_service.resolve_user(req.google_token)
-    result = service.retranscribe(
+    result = await run_in_threadpool(
+        service.retranscribe,
         user_id=user_id,
         folder_name=req.folder_name,
         file_name=req.file_name,
@@ -57,7 +60,8 @@ async def save_transcript(
     service: TranscriptionService = Depends(get_transcription_service),
 ):
     user_id = auth_service.resolve_user(req.google_token)
-    result = service.save_transcript(
+    result = await run_in_threadpool(
+        service.save_transcript,
         user_id=user_id,
         folder_name=req.folder_name,
         file_name=req.file_name,

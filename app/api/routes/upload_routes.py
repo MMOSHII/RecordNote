@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import get_auth_service, get_upload_service
 from app.schemas import ChunkedUploadCompleteRequest, ChunkedUploadInitRequest
@@ -20,7 +21,8 @@ async def upload_init(
     service: UploadService = Depends(get_upload_service),
 ):
     user_id = auth_service.resolve_user(req.google_token)
-    result = service.init_session(
+    result = await run_in_threadpool(
+        service.init_session,
         user_id=user_id,
         filename=req.filename,
         total_chunks=req.total_chunks,
@@ -40,7 +42,7 @@ async def upload_chunk(
     service: UploadService = Depends(get_upload_service),
 ):
     user_id = auth_service.resolve_user(google_token)
-    result = service.save_chunk(user_id=user_id, upload_id=upload_id, chunk_index=chunk_index, chunk_file=file.file)
+    result = await run_in_threadpool(service.save_chunk, user_id=user_id, upload_id=upload_id, chunk_index=chunk_index, chunk_file=file.file)
     return JSONResponse(status_code=200, content=result)
 
 
@@ -53,7 +55,10 @@ async def upload_status(
     service: UploadService = Depends(get_upload_service),
 ):
     user_id = auth_service.resolve_user_from_auth(google_token=google_token, authorization=authorization)
-    return JSONResponse(status_code=200, content=service.get_status(user_id=user_id, upload_id=upload_id))
+    return JSONResponse(
+        status_code=200,
+        content=await run_in_threadpool(service.get_status, user_id=user_id, upload_id=upload_id),
+    )
 
 
 @router.post("/complete")
@@ -64,7 +69,8 @@ async def upload_complete(
     service: UploadService = Depends(get_upload_service),
 ):
     user_id = auth_service.resolve_user(req.google_token)
-    result = service.complete(
+    result = await run_in_threadpool(
+        service.complete,
         user_id=user_id,
         upload_id=req.upload_id,
         transcribe_lang=req.transcribe_lang,

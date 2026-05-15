@@ -539,6 +539,31 @@
 
         <!-- ── Tab Panel: Actions ── -->
         <div v-if="activeTab === 'actions'" class="p-6 space-y-6">
+          <div class="space-y-3 pb-4 border-b border-slate-100">
+            <div class="flex items-center justify-between gap-3">
+              <h3 class="text-xs font-bold text-slate-500 uppercase tracking-wider">Public Share</h3>
+              <div class="flex items-center gap-2">
+                <button
+                  @click="copyShareLink"
+                  :disabled="shareState.creating"
+                  class="inline-flex items-center gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold px-3 py-1.5 rounded-lg transition"
+                >
+                  {{ shareState.creating ? 'Creating…' : 'Share' }}
+                </button>
+                <button
+                  v-if="shareId"
+                  @click="revokeShare"
+                  :disabled="shareState.revoking"
+                  class="inline-flex items-center gap-1.5 text-xs bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-semibold px-3 py-1.5 rounded-lg transition"
+                >
+                  {{ shareState.revoking ? 'Revoking…' : 'Revoke' }}
+                </button>
+              </div>
+            </div>
+            <p v-if="shareProgress > 0 && shareProgress < 100" class="text-xs text-slate-500">Loading artifacts: {{ shareProgress }}%</p>
+            <p v-if="shareLink" class="text-xs text-slate-700 break-all">{{ shareLink }}</p>
+            <p v-if="shareError" class="text-xs text-red-600 font-semibold">{{ shareError }}</p>
+          </div>
 
           <!-- Audio player -->
           <div>
@@ -659,7 +684,7 @@ import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import { getJob, getDownloadUrl, fetchDownloadText, fetchDownloadJson, summarizeJob, visualizeJob, translateJob, saveTranscript, generateFlashcards, sendChatMessage, GET_CACHE_TTL_MS } from '../services/api'
+import { getJob, getDownloadUrl, fetchDownloadText, fetchDownloadJson, summarizeJob, visualizeJob, translateJob, saveTranscript, generateFlashcards, sendChatMessage, createShareLink, revokeShareLink, fetchHistoryArtifactsParallel, GET_CACHE_TTL_MS } from '../services/api'
 import { normalizeFlashcardsPayload, normalizeChatHistoryPayload } from '../services/historyArtifacts'
 import { createRequestCanceller } from '../services/httpClient'
 import { useAppStore } from '../stores/appStore'
@@ -790,6 +815,11 @@ const hasTranscriptContent = computed(() => transcriptData.value.length > 0 || B
 const actionLoading = reactive({ summarize: false, visualize: false })
 const actionError = ref('')
 const actionSuccess = ref('')
+const shareState = reactive({ creating: false, revoking: false })
+const shareLink = ref('')
+const shareId = ref('')
+const shareError = ref('')
+const shareProgress = ref(0)
 const transcriptSaveLoading = ref(false)
 const transcriptSaveError = ref('')
 const transcriptDirty = ref(false)
@@ -1259,59 +1289,49 @@ const loadDetail = async () => {
     manifest.value = jobDetail
     const files = jobDetail?.files || {}
 
-    const [summaryResult, transcriptJsonResult, transcriptTextResult, flashcardsResult, chatbotHistoryResult] = await Promise.allSettled([
-      files.summary_txt
-        ? fetchDownloadText(folderName.value, 'summary_txt', {
-            signal,
-            errorLabel: 'Failed to load summary'
-          })
-        : Promise.resolve(null),
-      files.transcript_json
-        ? fetchDownloadJson(folderName.value, 'transcript_json', {
-            signal,
-            errorLabel: 'Failed to load interactive transcript'
-          })
-        : Promise.resolve(null),
-      files.transcript_txt
-        ? fetchDownloadText(folderName.value, 'transcript_txt', {
-            signal,
-            errorLabel: 'Failed to load transcript'
-          })
-        : Promise.resolve(null),
-      files.flashcards_json
-        ? fetchDownloadJson(folderName.value, 'flashcards_json', {
-            signal,
-            errorLabel: 'Failed to load flashcards history'
-          })
-        : Promise.resolve(null),
-      files.chatbot_json
-        ? fetchDownloadJson(folderName.value, 'chatbot_json', {
-            signal,
-            errorLabel: 'Failed to load chatbot history'
-          })
-        : Promise.resolve(null)
-    ])
+    shareProgress.value = 0
+    const artifacts = await fetchHistoryArtifactsParallel(
+      folderName.value,
+      [
+        files.summary_txt ? { name: 'summary_txt', type: 'text' } : null,
+        files.transcript_json ? { name: 'transcript_json', type: 'json' } : null,
+        files.transcript_txt ? { name: 'transcript_txt', type: 'text' } : null,
+        files.flashcards_json ? { name: 'flashcards_json', type: 'json' } : null,
+        files.chatbot_json ? { name: 'chatbot_json', type: 'json' } : null
+      ].filter(Boolean),
+      {
+        signal,
+        onProgress: ({ percent }) => {
+          shareProgress.value = percent
+        }
+      }
+    )
+    const summaryResult = artifacts.summary_txt || { status: 'fulfilled', data: null }
+    const transcriptJsonResult = artifacts.transcript_json || { status: 'fulfilled', data: null }
+    const transcriptTextResult = artifacts.transcript_txt || { status: 'fulfilled', data: null }
+    const flashcardsResult = artifacts.flashcards_json || { status: 'fulfilled', data: null }
+    const chatbotHistoryResult = artifacts.chatbot_json || { status: 'fulfilled', data: null }
 
-    if (summaryResult.status === 'fulfilled' && typeof summaryResult.value === 'string') {
-      detail.value.summary = summaryResult.value
+    if (summaryResult.status === 'fulfilled' && typeof summaryResult.data === 'string') {
+      detail.value.summary = summaryResult.data
     } else if (!cached?.summary) {
       detail.value.summary = ''
     }
 
-    if (transcriptJsonResult.status === 'fulfilled' && Array.isArray(transcriptJsonResult.value)) {
-      transcriptData.value = transcriptJsonResult.value.map((item, index) => ({ ...item, _id: index }))
+    if (transcriptJsonResult.status === 'fulfilled' && Array.isArray(transcriptJsonResult.data)) {
+      transcriptData.value = transcriptJsonResult.data.map((item, index) => ({ ...item, _id: index }))
     } else if (!Array.isArray(cached?.transcriptData) || !cached.transcriptData.length) {
       transcriptData.value = []
     }
 
-    if (transcriptTextResult.status === 'fulfilled' && typeof transcriptTextResult.value === 'string') {
-      detail.value.transcript = transcriptTextResult.value
+    if (transcriptTextResult.status === 'fulfilled' && typeof transcriptTextResult.data === 'string') {
+      detail.value.transcript = transcriptTextResult.data
     } else if (!cached?.transcript) {
       detail.value.transcript = ''
     }
 
     if (flashcardsResult.status === 'fulfilled') {
-      flashcards.value = normalizeFlashcardsPayload(flashcardsResult.value)
+      flashcards.value = normalizeFlashcardsPayload(flashcardsResult.data)
       currentCardIndex.value = 0
       cardFlipped.value = false
     } else if (!Array.isArray(cached?.flashcards) || !cached.flashcards.length) {
@@ -1321,7 +1341,7 @@ const loadDetail = async () => {
     }
 
     if (chatbotHistoryResult.status === 'fulfilled') {
-      chatMessages.value = normalizeChatHistoryPayload(chatbotHistoryResult.value)
+      chatMessages.value = normalizeChatHistoryPayload(chatbotHistoryResult.data)
     } else if (!Array.isArray(cached?.chatMessages) || !cached.chatMessages.length) {
       chatMessages.value = []
     }
@@ -1345,6 +1365,43 @@ const loadDetail = async () => {
     if (!signal.aborted) {
       loading.value = false
     }
+  }
+}
+
+const copyShareLink = async () => {
+  shareError.value = ''
+  actionSuccess.value = ''
+  shareState.creating = true
+  try {
+    const result = await createShareLink(folderName.value)
+    shareLink.value = result.public_url || ''
+    shareId.value = result.share_id || ''
+    if (shareLink.value && navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(shareLink.value)
+      actionSuccess.value = 'Share link copied to clipboard.'
+    } else {
+      actionSuccess.value = 'Share link generated.'
+    }
+  } catch (err) {
+    shareError.value = err.message || 'Failed to create share link.'
+  } finally {
+    shareState.creating = false
+  }
+}
+
+const revokeShare = async () => {
+  if (!shareId.value) return
+  shareError.value = ''
+  shareState.revoking = true
+  try {
+    await revokeShareLink(shareId.value)
+    shareLink.value = ''
+    shareId.value = ''
+    actionSuccess.value = 'Share link revoked.'
+  } catch (err) {
+    shareError.value = err.message || 'Failed to revoke share link.'
+  } finally {
+    shareState.revoking = false
   }
 }
 
