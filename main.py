@@ -6,6 +6,7 @@ import warnings
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 import auth
 from app.api.dependencies import get_auth_service
@@ -59,6 +60,7 @@ app.add_middleware(
     CORSMiddleware,
     **build_cors_config(_CONFIG_SERVICE.snapshot(), logger),
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.middleware("http")

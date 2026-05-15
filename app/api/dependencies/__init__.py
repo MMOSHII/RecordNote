@@ -1,10 +1,13 @@
 from app.api.dependencies.services import (
     get_auth_service,
+    get_chatbot_service,
     get_chat_service,
     get_estimate_service,
     get_flashcard_service,
     get_history_service,
     get_manifest_service,
+    get_ollama_runtime_service,
+    get_share_service,
     get_summary_service,
     get_transcription_service,
     get_translation_service,
@@ -16,11 +19,14 @@ from app.api.dependencies.services import (
 
 __all__ = [
     "get_auth_service",
+    "get_chatbot_service",
     "get_chat_service",
     "get_estimate_service",
     "get_flashcard_service",
     "get_history_service",
     "get_manifest_service",
+    "get_ollama_runtime_service",
+    "get_share_service",
     "get_summary_service",
     "get_transcription_service",
     "get_translation_service",

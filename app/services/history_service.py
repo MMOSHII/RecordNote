@@ -40,10 +40,10 @@ class HistoryService:
             deleted.append(folder_name)
         return {"deleted": deleted, "not_found": not_found}
 
-    def list_history(self, *, user_id: str) -> Dict[str, Any]:
+    def list_history(self, *, user_id: str, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
         user_root = safe_join(self._config_service.snapshot().base_dir, user_id)
         if not os.path.exists(user_root):
-            return {"jobs": []}
+            return {"jobs": [], "pagination": {"page": page, "page_size": page_size, "total": 0}}
         jobs: list[Dict[str, Any]] = []
         for folder in sorted(os.listdir(user_root), reverse=True):
             job_dir = os.path.join(user_root, folder)
@@ -55,7 +55,18 @@ class HistoryService:
                 jobs.append(self._manifest_service.read(job_dir))
             except Exception:
                 continue
-        return {"jobs": jobs}
+        total = len(jobs)
+        start = (page - 1) * page_size
+        end = start + page_size
+        return {
+            "jobs": jobs[start:end],
+            "pagination": {
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "has_next": end < total,
+            },
+        }
 
     def get_job(self, *, user_id: str, folder_name: str) -> Dict[str, Any]:
         job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, sanitize_name(folder_name, "folder_name"))

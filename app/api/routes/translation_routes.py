@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import get_auth_service, get_translation_service
 from app.schemas import TranslateRequest
@@ -18,7 +19,8 @@ async def translate_outputs(
     service: TranslationService = Depends(get_translation_service),
 ):
     user_id = auth_service.resolve_user(req.google_token)
-    result = service.translate_outputs(
+    result = await run_in_threadpool(
+        service.translate_outputs,
         user_id=user_id,
         folder_name=req.folder_name,
         file_name=req.file_name,

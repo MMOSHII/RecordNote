@@ -57,6 +57,11 @@ class AppSettings(BaseModel):
 
     rate_limit_enabled: bool = True
     rate_limit_requests_per_minute: int = 120
+    share_url_secret: str = ""
+    share_default_expiry_hours: int = 72
+    ollama_max_concurrency: int = 1
+    ollama_task_timeout_seconds: int = 600
+    ollama_lightweight_mode: bool = False
 
     log_level: str = "INFO"
     log_json: bool = True
@@ -150,6 +155,11 @@ def _load_from_env() -> AppSettings:
             config_admin_token=os.getenv("CONFIG_ADMIN_TOKEN", ""),
             rate_limit_enabled=_parse_bool("RATE_LIMIT_ENABLED", True),
             rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "120")),
+            share_url_secret=os.getenv("SHARE_URL_SECRET", ""),
+            share_default_expiry_hours=int(os.getenv("SHARE_DEFAULT_EXPIRY_HOURS", "72")),
+            ollama_max_concurrency=int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1")),
+            ollama_task_timeout_seconds=int(os.getenv("OLLAMA_TASK_TIMEOUT_SECONDS", "600")),
+            ollama_lightweight_mode=_parse_bool("OLLAMA_LIGHTWEIGHT_MODE", False),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_json=_parse_bool("LOG_JSON", True),
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/recordnote.log"),

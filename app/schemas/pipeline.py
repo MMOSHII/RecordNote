@@ -88,3 +88,40 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None
     api_key: Optional[str] = None
     history: Optional[List[ChatMessage]] = None
+
+
+class ChatbotMessageRequest(BaseModel):
+    google_token: Optional[str] = None
+    session_id: Optional[str] = None
+    question: str = Field(min_length=1, max_length=5000)
+    provider: str = "ollama"
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+    context_window_chars: Optional[int] = Field(default=None, ge=1000, le=100000)
+
+
+class ChatbotSessionCreateRequest(BaseModel):
+    google_token: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=120)
+
+
+class ShareCreateRequest(BaseModel):
+    google_token: str
+    folder_name: str
+    expires_in_hours: Optional[int] = Field(default=None, ge=1, le=24 * 30)
+
+
+class ShareCreateResponse(BaseModel):
+    share_id: str
+    public_url: str
+    expires_at: Optional[str] = None
+
+
+class ShareReadResponse(BaseModel):
+    share_id: str
+    metadata: Dict[str, Any]
+    transcript: str
+    summary: str
+    visualization: Optional[str] = None
+    flashcards: List[Dict[str, Any]] = Field(default_factory=list)
+    expires_at: Optional[str] = None
