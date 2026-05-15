@@ -160,13 +160,13 @@ async def test_auth_endpoints_full_flow(auth_fixture):
 
     profile = await client.patch(
         "/api/v1/auth/profile",
-        json={"username": "alice.profile"},
+        json={"email": "alice.updated@example.com"},
         headers={"Authorization": f"Bearer {relogin2.json()['token']}"},
     )
     assert profile.status_code == 200
     profile_payload = profile.json()
     assert profile_payload["message"] == "Profile updated successfully."
-    assert profile_payload["user"]["username"] == "alice.profile"
+    assert profile_payload["user"]["email"] == "alice.updated@example.com"
 
 
 @pytest.mark.asyncio
