@@ -1,5 +1,6 @@
 from app.api.dependencies.services import (
     get_auth_service,
+    get_chatbot_service,
     get_chat_service,
     get_estimate_service,
     get_flashcard_service,
@@ -18,6 +19,7 @@ from app.api.dependencies.services import (
 
 __all__ = [
     "get_auth_service",
+    "get_chatbot_service",
     "get_chat_service",
     "get_estimate_service",
     "get_flashcard_service",

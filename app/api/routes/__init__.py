@@ -1,5 +1,6 @@
 from app.api.config import router as config_router
 from app.api.routes.auth_routes import router as auth_router
+from app.api.routes.chatbot_routes import router as chatbot_router
 from app.api.routes.chat_routes import router as chat_router
 from app.api.routes.flashcard_routes import router as flashcard_router
 from app.api.routes.history_routes import router as history_router
@@ -20,6 +21,7 @@ ALL_ROUTERS = [
     summary_router,
     visualization_router,
     flashcard_router,
+    chatbot_router,
     chat_router,
     history_router,
     ollama_router,

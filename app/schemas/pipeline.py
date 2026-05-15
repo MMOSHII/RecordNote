@@ -90,6 +90,16 @@ class ChatRequest(BaseModel):
     history: Optional[List[ChatMessage]] = None
 
 
+class ChatbotMessageRequest(BaseModel):
+    google_token: Optional[str] = None
+    session_id: Optional[str] = None
+    question: str = Field(min_length=1, max_length=5000)
+    provider: str = "ollama"
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+    context_window_chars: Optional[int] = Field(default=None, ge=1000, le=100000)
+
+
 class ShareCreateRequest(BaseModel):
     google_token: str
     folder_name: str

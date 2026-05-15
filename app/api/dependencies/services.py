@@ -4,7 +4,12 @@ import logging
 
 from app.core.dependencies import get_config_service
 from app.services.auth_service import AuthService
+from app.services.ai_inference_manager import AIInferenceManager
+from app.services.chatbot_repository import ChatbotRepository
+from app.services.chatbot_service import ChatbotService
 from app.services.chat_service import ChatService
+from app.services.context_builder_service import ContextBuilderService
+from app.services.conversation_memory_service import ConversationMemoryService
 from app.services.estimate_service import EstimateService
 from app.services.flashcard_service import FlashcardService
 from app.services.history_service import HistoryService
@@ -44,10 +49,19 @@ _summary_service = SummaryService(config_service=_config_service, manifest_servi
 _visualization_service = VisualizationService(config_service=_config_service, manifest_service=_manifest_service)
 _flashcard_service = FlashcardService(config_service=_config_service, manifest_service=_manifest_service)
 _chat_service = ChatService(config_service=_config_service, manifest_service=_manifest_service)
+_chatbot_repository = ChatbotRepository(config_service=_config_service)
+_conversation_memory_service = ConversationMemoryService(repository=_chatbot_repository)
+_context_builder_service = ContextBuilderService(config_service=_config_service, manifest_service=_manifest_service)
 _history_service = HistoryService(config_service=_config_service, manifest_service=_manifest_service)
 _share_repository = ShareRepository(config_service=_config_service, manifest_service=_manifest_service)
 _share_service = ShareService(config_service=_config_service, share_repository=_share_repository)
 _ollama_runtime_service = OllamaRuntimeService(config_service=_config_service)
+_ai_inference_manager = AIInferenceManager(ollama_runtime_service=_ollama_runtime_service)
+_chatbot_service = ChatbotService(
+    context_builder_service=_context_builder_service,
+    ai_inference_manager=_ai_inference_manager,
+    conversation_memory_service=_conversation_memory_service,
+)
 _user_auth_service = UserAuthService()
 
 
@@ -101,6 +115,10 @@ def get_chat_service() -> ChatService:
 
 def get_history_service() -> HistoryService:
     return _history_service
+
+
+def get_chatbot_service() -> ChatbotService:
+    return _chatbot_service
 
 
 def get_share_service() -> ShareService:
