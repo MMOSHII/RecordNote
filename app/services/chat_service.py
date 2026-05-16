@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
+from app.services.prompt_safety_service import PromptSafetyService
 from app.core.config import RuntimeConfigService
 from app.services.manifest_service import ManifestService
 from app.utils.language_utils import detect_job_language
@@ -15,6 +17,8 @@ class ChatService:
     def __init__(self, *, config_service: RuntimeConfigService, manifest_service: ManifestService) -> None:
         self._config_service = config_service
         self._manifest_service = manifest_service
+        self._prompt_safety = PromptSafetyService()
+        self._logger = logging.getLogger(__name__)
 
     @staticmethod
     def _make_provider(name: str, model: Optional[str], api_key: Optional[str]):
@@ -54,6 +58,11 @@ class ChatService:
     ) -> Dict[str, Any]:
         folder_name = sanitize_name(folder_name, "folder_name")
         file_name = sanitize_name(file_name, "file_name")
+        try:
+            question = self._prompt_safety.validate_input(question, field_name="question")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        safe_question = self._prompt_safety.sanitize_untrusted_text(question, source="chat_question")
         job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, folder_name)
         self._manifest_service.read(job_dir)
         json_transcript = safe_join(job_dir, f"{file_name}.json")
@@ -70,8 +79,12 @@ class ChatService:
         answer = self._chat_with_transcript(
             llm,
             context,
-            question,
+            safe_question,
             history=history,
             language=dominant_language,
         )
-        return {"question": question, "answer": answer}
+        self._logger.info(
+            "Chat response generated",
+            extra={"event": "chat_response_generated", "provider": provider, "history_len": len(history or [])},
+        )
+        return {"question": safe_question, "answer": answer}

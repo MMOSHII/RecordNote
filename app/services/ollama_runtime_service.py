@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Callable
 
 from fastapi import HTTPException
@@ -17,6 +18,7 @@ class OllamaRuntimeService:
         self._lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(1)
         self._semaphore_limit = 1
+        self._logger = logging.getLogger(__name__)
 
     async def _ensure_semaphore(self) -> asyncio.Semaphore:
         settings = self._config_service.snapshot()
@@ -39,13 +41,28 @@ class OllamaRuntimeService:
 
         async with self._lock:
             self._queued += 1
+            queued = self._queued
+        self._logger.info(
+            "AI task queued",
+            extra={"event": "ai_task_queued", "provider": provider, "queued": queued},
+        )
         async with semaphore:
             async with self._lock:
                 self._queued -= 1
                 self._active += 1
+                active = self._active
+                queued = self._queued
+            self._logger.info(
+                "AI task started",
+                extra={"event": "ai_task_started", "provider": provider, "active": active, "queued": queued},
+            )
             try:
                 return await asyncio.wait_for(run_in_threadpool(operation), timeout=timeout)
             except TimeoutError:
+                self._logger.warning(
+                    "Ollama task timed out",
+                    extra={"event": "ai_task_timeout", "provider": provider, "timeout_seconds": timeout},
+                )
                 raise HTTPException(status_code=504, detail="Ollama request timed out. Please try again.")
             finally:
                 async with self._lock:

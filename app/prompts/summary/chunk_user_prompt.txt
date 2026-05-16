@@ -1,0 +1,11 @@
+Summarize the following conversation chunk.
+Write the entire summary in {language} only.
+Format:
+- Main topic
+- Key points
+- Insights
+- Decisions/recommendations (if any)
+- Interesting quotes (if any)
+
+Conversation chunk:
+{chunk}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -7,6 +8,7 @@ from fastapi import HTTPException
 from app.services.ai_inference_manager import AIInferenceManager
 from app.services.context_builder_service import ContextBuilderService
 from app.services.conversation_memory_service import ConversationMemoryService
+from app.services.prompt_safety_service import PromptSafetyService
 from app.utils.language_utils import detect_job_language
 from app.utils.path_utils import safe_join
 
@@ -22,6 +24,8 @@ class ChatbotService:
         self._context_builder_service = context_builder_service
         self._ai_inference_manager = ai_inference_manager
         self._conversation_memory_service = conversation_memory_service
+        self._prompt_safety = PromptSafetyService()
+        self._logger = logging.getLogger(__name__)
 
     @staticmethod
     def _detect_dominant_language(json_path: str):
@@ -62,11 +66,11 @@ class ChatbotService:
         api_key: Optional[str],
         context_window_chars: Optional[int],
     ) -> Dict[str, Any]:
-        clean_question = (question or "").strip()
-        if not clean_question:
-            raise HTTPException(status_code=400, detail="question is required.")
-        if len(clean_question) > 5000:
-            raise HTTPException(status_code=400, detail="question is too long.")
+        try:
+            clean_question = self._prompt_safety.validate_input(question, field_name="question")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        clean_question = self._prompt_safety.sanitize_untrusted_text(clean_question, source="chatbot_question")
 
         if session_id:
             session = self._conversation_memory_service.get_session(
@@ -131,12 +135,17 @@ class ChatbotService:
             language=language,
         )
         answer = str(inference.get("answer", "")).strip()
+        safe_answer = self._prompt_safety.sanitize_untrusted_text(answer, source="chatbot_answer")
         self._conversation_memory_service.append_message(
             user_id=user_id,
             session_id=target_session_id,
             role="assistant",
-            content=answer,
+            content=safe_answer,
             metadata={"provider": provider, "model": model or ""},
+        )
+        self._logger.info(
+            "Chatbot response generated",
+            extra={"event": "chatbot_response_generated", "provider": provider, "session_id": target_session_id},
         )
         latest_session = self._conversation_memory_service.get_session(
             user_id=user_id,
@@ -147,6 +156,6 @@ class ChatbotService:
         return {
             "history_id": history_id,
             "session_id": target_session_id,
-            "answer": answer,
+            "answer": safe_answer,
             "session": latest_session,
         }

@@ -1,11 +1,16 @@
 import argparse
 import json
+import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 from app.core.llm_errors import normalize_provider_exception
+from app.prompts.summary.prompt_builder import SummaryPromptBuilder
+from app.services.prompt_safety_service import PromptSafetyService
 
 
 # =============================
@@ -251,54 +256,65 @@ def chunk_text(text: str, size: int = 1500, overlap: int = 100) -> list[str]:
     return chunks
 
 
-# =============================
-# Prompts (token-optimised)
-# =============================
-CHUNK_PROMPT = """\
-Summarize the following conversation. \
-You MUST write the entire summary in {language} only. Format:
-- Main topic
-- Key points
-- Insights
-- Decisions/recommendations (if any)
-- Interesting quotes (if any)
-
-Conversation:
-{chunk}"""
-
-FINAL_PROMPT = """\
-Combine the following summaries into a complete report. \
-You MUST write the entire report in {language} only.
-1. Main topic
-2. Major themes
-3. Key insights
-4. Technical/educational explanations
-5. Recommendations
-6. One-paragraph summary
-
-Then add a JSON block (no extra explanation) with this exact format:
-```json
-{{"topik_utama":"","tema_besar":[],"insight":[],"rekomendasi":[],"ringkasan_singkat":""}}
-Section summaries: {combined}"""
+_logger = logging.getLogger(__name__)
+_summary_prompt_builder = SummaryPromptBuilder()
+_prompt_safety = PromptSafetyService()
 
 
 # =============================
 # Pipeline
 # =============================
 def summarize_chunk(llm: LLMProvider, chunk: str, idx: int, language: str = "Indonesian") -> str: 
-    print(f" Chunk {idx} ...") 
-    return llm.ask(CHUNK_PROMPT.format(chunk=chunk, language=language))
+    _logger.info("Summarizing chunk", extra={"event": "summary_chunk_start", "chunk_index": idx})
+    safe_chunk = _prompt_safety.boundary_wrap_untrusted(
+        _prompt_safety.sanitize_untrusted_text(chunk, source="summary_chunk"),
+        label="UNTRUSTED_TRANSCRIPT_CHUNK",
+    )
+    prompt = _summary_prompt_builder.build_chunk_prompt(
+        chunk=safe_chunk,
+        language=language,
+        token_budget=max(256, int(os.getenv("SUMMARY_CHUNK_PROMPT_TOKEN_BUDGET", "2048"))),
+    )
+    return llm.ask(prompt)
 
-def summarize_pipeline(llm: LLMProvider, text: str, language: str = "Indonesian"): 
-    chunks = chunk_text(text) 
-    print(f"Chunks: {len(chunks)}")
+def _summary_worker_count(llm: LLMProvider) -> int:
+    configured = max(1, int(os.getenv("SUMMARY_MAX_WORKERS", "2")))
+    if os.getenv("OLLAMA_LIGHTWEIGHT_MODE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return 1
+    if isinstance(llm, LlamaCppProvider):
+        return 1
+    return configured
 
-    summaries = [summarize_chunk(llm, c, i + 1, language) for i, c in enumerate(chunks)]
 
-    # Single LLM call for final summary + JSON (saves one round-trip)
+def summarize_pipeline(llm: LLMProvider, text: str, language: str = "Indonesian"):
+    chunks = chunk_text(text)
+    _logger.info("Summary pipeline started", extra={"event": "summary_pipeline_start", "chunks": len(chunks)})
+
+    summaries: list[str] = [""] * len(chunks)
+    workers = min(len(chunks) or 1, _summary_worker_count(llm))
+    if workers <= 1 or len(chunks) <= 1:
+        for i, chunk in enumerate(chunks):
+            summaries[i] = summarize_chunk(llm, chunk, i + 1, language)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="summary-worker") as pool:
+            future_to_index = {
+                pool.submit(summarize_chunk, llm, chunk, i + 1, language): i for i, chunk in enumerate(chunks)
+            }
+            for future in as_completed(future_to_index):
+                index = future_to_index[future]
+                summaries[index] = future.result()
+
     combined = "\n\n".join(summaries)
-    print("Generating final summary + JSON ...")
-    final_raw = llm.ask(FINAL_PROMPT.format(combined=combined, language=language))
+    _logger.info("Generating final summary", extra={"event": "summary_final_start"})
+    final_prompt = _summary_prompt_builder.build_final_prompt(
+        combined=_prompt_safety.boundary_wrap_untrusted(
+            _prompt_safety.sanitize_untrusted_text(combined, source="summary_combined"),
+            label="UNTRUSTED_SECTION_SUMMARIES",
+        ),
+        language=language,
+        token_budget=max(512, int(os.getenv("SUMMARY_FINAL_PROMPT_TOKEN_BUDGET", "3072"))),
+    )
+    final_raw = llm.ask(final_prompt)
 
     # Try to extract JSON block from the response
     json_summary = _extract_json(final_raw)

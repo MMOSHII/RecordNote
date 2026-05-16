@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.prompts.flashcards.prompt_builder import FlashcardPromptBuilder
 from utils.summarize_conv import LLMProvider
 
 
@@ -48,40 +49,7 @@ def build_timestamped_context(json_path: str) -> str:
     return "\n".join(lines)
 
 
-# =============================
-# Prompt
-# =============================
-
-FLASHCARD_PROMPT = """\
-You are an expert educational content creator. \
-Based on the timestamped conversation transcript below, generate exactly {count} flashcards. \
-You MUST write all flashcard content (the "front" and "back" fields) entirely in {language} only. \
-Do not use any other language in the flashcard content.
-
-Each flashcard must:
-- Cover a key concept, decision, definition, or important fact from the conversation.
-- Include the approximate timestamp where the topic was discussed.
-- Be of type "qa" (question-and-answer) or "definition".
-
-Return ONLY a JSON array with no extra text, using this exact schema:
-[
-  {{
-    "front": "<question>",
-    "back": "<answer>",
-    "type": "qa",
-    "timestamp": "HH:MM:SS"
-  }},
-  {{
-    "front": "<term or concept>",
-    "back": "<definition or explanation>",
-    "type": "definition",
-    "timestamp": "HH:MM:SS"
-  }},
-  ...
-]
-
-Transcript:
-{context}"""
+_flashcard_prompt_builder = FlashcardPromptBuilder()
 
 
 # =============================
@@ -102,7 +70,12 @@ def generate_flashcards(
     Falls back to wrapping the raw response if JSON parsing fails.
     """
     effective_language = language or "the same language as the transcript"
-    prompt = FLASHCARD_PROMPT.format(count=count, context=context, language=effective_language)
+    prompt = _flashcard_prompt_builder.build(
+        context=context,
+        count=count,
+        language=effective_language,
+        token_budget=3072,
+    )
     raw = llm.ask(prompt)
 
     # Try fenced ```json … ``` block first
