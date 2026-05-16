@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):
     settings = _CONFIG_SERVICE.snapshot()
     configure_logging(settings)
-    auth.init_db()
+    await auth.init_db()
     auth_service = get_auth_service()
     auth_service.refresh_runtime()
     if not settings.google_client_id:

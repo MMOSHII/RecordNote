@@ -168,6 +168,12 @@ cp .env.example .env
 |---|---|---|
 | `AUTH_DB_PATH` | `auth.db` | SQLite database file path |
 | `JWT_EXPIRES_HOURS` | `24` | Login session duration in hours |
+| `JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
+| `REFRESH_TOKEN_EXPIRES_DAYS` | `90` | Refresh token lifetime in days |
+| `RESET_TOKEN_EXPIRES_MINUTES` | `60` | Password reset token lifetime in minutes |
+| `AUTH_MAX_FAILED_LOGINS` | `5` | Failed login attempts before temporary lockout |
+| `AUTH_LOCKOUT_MINUTES` | `15` | Account lockout duration after too many failed attempts |
+| `USERNAME_CHANGE_COOLDOWN_DAYS` | `30` | Minimum days between username changes |
 | `APP_BASE_URL` | `http://localhost:5173` | Frontend URL (used in password-reset links) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | — | SMTP settings for reset emails. If unset, reset links are printed to the server console. |
 
