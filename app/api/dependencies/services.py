@@ -11,6 +11,7 @@ from app.repositories.reset_token_repository import ResetTokenRepository
 from app.repositories.session_repository import SessionRepository
 from app.repositories.user_repository import UserRepository
 from app.services.ai_inference_manager import AIInferenceManager
+from app.services.ai_pipeline_orchestrator_service import AIPipelineOrchestratorService
 from app.services.auth_service import AuthService, ModularAuthService
 from app.services.chatbot_repository import ChatbotRepository
 from app.services.chatbot_service import ChatbotService
@@ -71,6 +72,14 @@ _share_repository = ShareRepository(config_service=_config_service, manifest_ser
 _share_service = ShareService(config_service=_config_service, share_repository=_share_repository)
 _ollama_runtime_service = OllamaRuntimeService(config_service=_config_service)
 _ai_inference_manager = AIInferenceManager(ollama_runtime_service=_ollama_runtime_service)
+_ai_pipeline_orchestrator_service = AIPipelineOrchestratorService(
+    config_service=_config_service,
+    summary_service=_summary_service,
+    flashcard_service=_flashcard_service,
+    visualization_service=_visualization_service,
+    ollama_runtime_service=_ollama_runtime_service,
+    logger=_logger,
+)
 _chatbot_service = ChatbotService(
     context_builder_service=_context_builder_service,
     ai_inference_manager=_ai_inference_manager,
@@ -192,3 +201,7 @@ def get_share_service() -> ShareService:
 
 def get_ollama_runtime_service() -> OllamaRuntimeService:
     return _ollama_runtime_service
+
+
+def get_ai_pipeline_orchestrator_service() -> AIPipelineOrchestratorService:
+    return _ai_pipeline_orchestrator_service

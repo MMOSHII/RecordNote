@@ -6,8 +6,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.api.dependencies import get_auth_service, get_transcription_service
-from app.schemas import RetranscribeRequest, SaveTranscriptRequest
+from app.api.dependencies import (
+    get_ai_pipeline_orchestrator_service,
+    get_auth_service,
+    get_transcription_service,
+)
+from app.schemas import ParallelPipelineRequest, RetranscribeRequest, SaveTranscriptRequest
+from app.services.ai_pipeline_orchestrator_service import AIPipelineOrchestratorService
 from app.services.auth_service import AuthService
 from app.services.transcription_service import TranscriptionService
 
@@ -68,3 +73,37 @@ async def save_transcript(
         transcript_data=req.transcript_data,
     )
     return JSONResponse(status_code=200, content={"message": "Transcript saved", **result})
+
+
+@router.post("/pipeline/parallel")
+async def run_parallel_pipeline(
+    req: ParallelPipelineRequest,
+    auth_service: AuthService = Depends(get_auth_service),
+    service: AIPipelineOrchestratorService = Depends(get_ai_pipeline_orchestrator_service),
+):
+    user_id = auth_service.resolve_user(req.google_token)
+    result = await service.enqueue_and_wait(
+        user_id=user_id,
+        folder_name=req.folder_name,
+        file_name=req.file_name,
+        provider=req.provider,
+        model=req.model,
+        api_key=req.api_key,
+        flashcard_count=req.flashcard_count,
+        run_summary=req.run_summary,
+        run_flashcards=req.run_flashcards,
+        run_visualization=req.run_visualization,
+        fail_fast=req.fail_fast,
+        timeout_seconds=req.timeout_seconds,
+    )
+    return JSONResponse(status_code=200, content=result)
+
+
+@router.get("/pipeline/parallel/status")
+async def get_parallel_pipeline_status(
+    google_token: str,
+    auth_service: AuthService = Depends(get_auth_service),
+    service: AIPipelineOrchestratorService = Depends(get_ai_pipeline_orchestrator_service),
+):
+    auth_service.resolve_user(google_token)
+    return JSONResponse(status_code=200, content=await service.status())

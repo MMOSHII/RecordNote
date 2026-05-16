@@ -77,6 +77,13 @@ class AppSettings(BaseModel):
     ollama_max_concurrency: int = 1
     ollama_task_timeout_seconds: int = 600
     ollama_lightweight_mode: bool = False
+    pipeline_worker_count: int = 1
+    pipeline_queue_maxsize: int = 32
+    pipeline_stage_max_concurrency: int = 2
+    pipeline_task_timeout_seconds: int = 900
+    pipeline_retry_attempts: int = 2
+    pipeline_retry_backoff_seconds: float = 0.5
+    pipeline_lightweight_mode: bool = False
 
     log_level: str = "INFO"
     log_json: bool = True
@@ -190,6 +197,13 @@ def _load_from_env() -> AppSettings:
             ollama_max_concurrency=int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1")),
             ollama_task_timeout_seconds=int(os.getenv("OLLAMA_TASK_TIMEOUT_SECONDS", "600")),
             ollama_lightweight_mode=_parse_bool("OLLAMA_LIGHTWEIGHT_MODE", False),
+            pipeline_worker_count=int(os.getenv("PIPELINE_WORKER_COUNT", "1")),
+            pipeline_queue_maxsize=int(os.getenv("PIPELINE_QUEUE_MAXSIZE", "32")),
+            pipeline_stage_max_concurrency=int(os.getenv("PIPELINE_STAGE_MAX_CONCURRENCY", "2")),
+            pipeline_task_timeout_seconds=int(os.getenv("PIPELINE_TASK_TIMEOUT_SECONDS", "900")),
+            pipeline_retry_attempts=int(os.getenv("PIPELINE_RETRY_ATTEMPTS", "2")),
+            pipeline_retry_backoff_seconds=float(os.getenv("PIPELINE_RETRY_BACKOFF_SECONDS", "0.5")),
+            pipeline_lightweight_mode=_parse_bool("PIPELINE_LIGHTWEIGHT_MODE", False),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_json=_parse_bool("LOG_JSON", True),
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/recordnote.log"),
