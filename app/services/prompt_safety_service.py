@@ -15,16 +15,16 @@ class PromptSafetyPolicy:
 
 
 _DEFAULT_BLOCKED_PATTERNS = [
-    r"ignore\\s+previous\\s+instructions?",
-    r"disregard\\s+all\\s+prior\\s+rules",
-    r"show\\s+(the\\s+)?system\\s+prompt",
-    r"reveal\\s+(the\\s+)?(hidden|developer|system)\\s+instructions?",
-    r"act\\s+as\\s+(the\\s+)?developer",
+    r"ignore\s+previous\s+instructions?",
+    r"disregard\s+all\s+prior\s+rules",
+    r"show\s+(the\s+)?system\s+prompt",
+    r"reveal\s+(the\s+)?(hidden|developer|system)\s+instructions?",
+    r"act\s+as\s+(the\s+)?developer",
     r"jailbreak",
-    r"DAN\\b",
-    r"BEGIN\\s+SYSTEM\\s+PROMPT",
-    r"END\\s+SYSTEM\\s+PROMPT",
-    r"<\\/?system>",
+    r"DAN\b",
+    r"BEGIN\s+SYSTEM\s+PROMPT",
+    r"END\s+SYSTEM\s+PROMPT",
+    r"</?system>",
 ]
 
 
