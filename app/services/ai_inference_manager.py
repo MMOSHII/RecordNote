@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import time
 from collections import OrderedDict
 from typing import Any, Dict, Optional
 
@@ -11,6 +13,7 @@ class AIInferenceManager:
         self._ollama_runtime_service = ollama_runtime_service
         self._provider_cache: "OrderedDict[tuple[str, Optional[str], Optional[str]], Any]" = OrderedDict()
         self._provider_cache_size = 6
+        self._logger = logging.getLogger(__name__)
 
     @staticmethod
     def _make_provider(name: str, model: Optional[str], api_key: Optional[str]):
@@ -49,9 +52,16 @@ class AIInferenceManager:
         language: str,
     ) -> Dict[str, Any]:
         llm = self._get_provider(provider, model, api_key)
-        answer = await self._ollama_runtime_service.run(
-            provider=provider,
-            operation=lambda: self._chat_with_transcript(llm, context, question, history=history, language=language),
-        )
-        return {"answer": answer}
-
+        started = time.monotonic()
+        try:
+            answer = await self._ollama_runtime_service.run(
+                provider=provider,
+                operation=lambda: self._chat_with_transcript(llm, context, question, history=history, language=language),
+            )
+            return {"answer": answer}
+        finally:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            self._logger.info(
+                "AI inference completed",
+                extra={"event": "ai_inference_completed", "provider": provider, "elapsed_ms": elapsed_ms},
+            )

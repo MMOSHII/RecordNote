@@ -1,0 +1,18 @@
+Combine the following section summaries into one complete report.
+Write the entire report in {language} only.
+
+Required sections:
+1. Main topic
+2. Major themes
+3. Key insights
+4. Technical/educational explanations
+5. Recommendations
+6. One-paragraph summary
+
+Then append one JSON block only using this exact schema:
+```json
+{{"topik_utama":"","tema_besar":[],"insight":[],"rekomendasi":[],"ringkasan_singkat":""}}
+```
+
+Section summaries:
+{combined}

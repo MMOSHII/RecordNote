@@ -3,6 +3,7 @@ import os
 import argparse
 from typing import Any, Dict, List
 
+from app.prompts.transcription.prompt_builder import TranscriptionPromptBuilder
 from utils.summarize_conv import make_provider, LLMProvider
 
 # ── Default runtime settings ──────────────────────────────────────────────────
@@ -15,79 +16,13 @@ OUTPUT_FILE = "output/tester-corrected.json"
 PREV_CONTEXT = 2
 NEXT_CONTEXT = 1
 
-PROMPT_TEMPLATE = """You are a Context-Aware Transcript Correction Engine.
-
-Your job is to improve speech-to-text transcript segments using provided memory and context.
-
-CRITICAL RULES:
-1. Do NOT invent facts, names, numbers, or meaning.
-2. Do NOT summarize.
-3. Do NOT paraphrase unless needed for clarity.
-4. Preserve original intent exactly.
-5. Only correct likely transcription mistakes.
-6. If uncertain, keep the original wording.
-7. Keep speaker labels and timestamps unchanged.
-8. Use memory only when it strongly matches unclear text.
-9. Never rewrite confident text unnecessarily.
-10. Output valid JSON only.
-
-INPUTS YOU WILL RECEIVE:
-- transcript_segment
-- speaker_id
-- start_time
-- end_time
-- confidence (optional)
-- previous_segments
-- next_segments (optional)
-- memory:
-  {{
-    speakers: [],
-    names: [],
-    companies: [],
-    products: [],
-    technical_terms: [],
-    project_names: [],
-    languages: [],
-    recurring_phrases: []
-  }}
-
-TASK:
-Use transcript context + memory to fix probable ASR errors such as:
-- misspelled names
-- broken jargon
-- wrong homophones
-- fragmented phrases
-- mixed-language token mistakes
-- repeated filler caused by decoding errors
-
-DO NOT:
-- add information not spoken
-- infer hidden intent
-- expand short statements into longer ones
-- rewrite style
-- remove meaningful hesitation unless clearly duplicated glitch
-
-CONFIDENCE POLICY:
-- If transcript is already clear, return unchanged.
-- If multiple possible corrections exist, choose original text.
-- If memory match is weak, ignore it.
-
-OUTPUT FORMAT:
-{{
-  "speaker": "<speaker_id>",
-  "start_time": "<start_time>",
-  "end_time": "<end_time>",
-  "corrected_text": "<corrected transcript segment>"
-}}
-
-INPUT JSON:
-{input_json}
-"""
+_transcription_prompt_builder = TranscriptionPromptBuilder()
 
 
 def ask_llm(llm: LLMProvider, payload: Dict[str, Any]) -> Dict[str, Any] | None:
-    prompt = PROMPT_TEMPLATE.format(
-        input_json=json.dumps(payload, ensure_ascii=False, indent=2)
+    prompt = _transcription_prompt_builder.build_correction_prompt(
+        input_json=json.dumps(payload, ensure_ascii=False, indent=2),
+        token_budget=2048,
     )
     response_text = llm.ask(prompt)
     return _extract_json_object(response_text)

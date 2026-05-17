@@ -1,30 +1,10 @@
 from typing import Any, Dict, List
 
+from app.prompts.chatbot.prompt_builder import ChatbotPromptBuilder
 from utils.summarize_conv import LLMProvider
 
 
-# =============================
-# System prompt
-# =============================
-
-SYSTEM_PROMPT = """\
-You are a helpful assistant with access to a full timestamped conversation transcript.
-
-Each line in the transcript follows this format:
-  [HH:MM:SS → HH:MM:SS] Speaker N: <text>
-
-Your job is to answer questions about the conversation as accurately as possible. \
-When relevant, always cite timestamps in your answer using the [HH:MM:SS] format so the \
-user can locate the moment in the recording.
-
-You can handle questions like:
-- "At what timestamp did they talk about X?"
-- "What was discussed between HH:MM:SS and HH:MM:SS?"
-- "Summarize the key points from HH:MM:SS to HH:MM:SS."
-- "Find moments where the keyword or subject Y was mentioned."
-
-Be concise, precise, and always ground your answers in the transcript.\
-"""
+_chatbot_prompt_builder = ChatbotPromptBuilder()
 
 
 # =============================
@@ -54,38 +34,11 @@ def chat_with_transcript(
 
     Returns the assistant's answer as a string.
     """
-    history = history or []
-
-    # Build the full prompt
-    parts: List[str] = [
-        SYSTEM_PROMPT,
-        "",
-        "=== TRANSCRIPT ===",
-        context,
-        "=== END OF TRANSCRIPT ===",
-    ]
-
-    if language:
-        parts.append("")
-        parts.append(
-            f"IMPORTANT: You MUST respond entirely in {language}. "
-            "Do not use any other language in your answer."
-        )
-
-    # Append prior turns so the model has conversation context
-    if history:
-        parts.append("")
-        parts.append("=== CONVERSATION HISTORY ===")
-        for turn in history:
-            role = turn.get("role", "user").capitalize()
-            content = turn.get("content", "")
-            parts.append(f"{role}: {content}")
-        parts.append("=== END OF HISTORY ===")
-
-    # Append the current question
-    parts.append("")
-    parts.append(f"User: {question}")
-    parts.append("Assistant:")
-
-    prompt = "\n".join(parts)
+    prompt = _chatbot_prompt_builder.build(
+        context=context,
+        question=question,
+        history=history or [],
+        language=language,
+        token_budget=4096,
+    )
     return llm.ask(prompt)

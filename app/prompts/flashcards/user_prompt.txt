@@ -1,0 +1,16 @@
+Based on the timestamped transcript below, generate exactly {count} flashcards.
+Write all flashcard "front" and "back" values in {language} only.
+
+Each flashcard must:
+- Cover a key concept, decision, definition, or important fact.
+- Include an approximate timestamp.
+- Use type "qa" or "definition".
+
+Return ONLY a JSON array with this schema:
+[
+  {{"front":"<question>","back":"<answer>","type":"qa","timestamp":"HH:MM:SS"}},
+  {{"front":"<term>","back":"<definition>","type":"definition","timestamp":"HH:MM:SS"}}
+]
+
+Transcript:
+{context}

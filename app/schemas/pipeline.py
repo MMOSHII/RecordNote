@@ -90,6 +90,21 @@ class ChatRequest(BaseModel):
     history: Optional[List[ChatMessage]] = None
 
 
+class ParallelPipelineRequest(BaseModel):
+    google_token: str
+    folder_name: str
+    file_name: str
+    provider: str = "ollama"
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+    flashcard_count: int = Field(default=10, ge=1, le=100)
+    run_summary: bool = True
+    run_flashcards: bool = True
+    run_visualization: bool = True
+    fail_fast: bool = False
+    timeout_seconds: Optional[int] = Field(default=None, ge=1, le=3600)
+
+
 class ChatbotMessageRequest(BaseModel):
     google_token: Optional[str] = None
     session_id: Optional[str] = None
