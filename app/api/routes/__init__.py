@@ -1,4 +1,4 @@
-from app.api.config import router as config_router
+from app.api.config_routes import router as config_router
 from app.api.routes.auth_routes import router as auth_router
 from app.api.routes.chatbot_routes import router as chatbot_router
 from app.api.routes.chat_routes import router as chat_router

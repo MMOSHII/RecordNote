@@ -260,6 +260,7 @@ The interactive API documentation is available at:
 - `GET /api/v1/config`
 - `PUT /api/v1/config`
 - `POST /api/v1/config/reload`
+- `POST /api/v1/config/reset`
 
 Use `Authorization: Bearer <CONFIG_ADMIN_TOKEN>` or `X-Config-Token: <CONFIG_ADMIN_TOKEN>`.
 
