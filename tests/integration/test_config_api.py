@@ -56,3 +56,18 @@ async def test_config_api_reload(tmp_path: Path):
 
     assert response.status_code == 200
     assert response.json()["config"]["log_level"] == "DEBUG"
+
+
+@pytest.mark.asyncio
+async def test_config_api_reset(tmp_path: Path):
+    app, service = _make_test_app(tmp_path)
+    service.update({"rate_limit_requests_per_minute": 333})
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/config/reset",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["config"]["rate_limit_requests_per_minute"] == 120

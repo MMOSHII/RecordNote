@@ -100,6 +100,7 @@ class RuntimeConfigService:
     def __init__(self, settings: AppSettings):
         self._lock = RLock()
         self._settings = settings
+        self._defaults = settings.model_copy(deep=True)
         self._path = Path(settings.config_store_path)
 
     @classmethod
@@ -142,6 +143,12 @@ class RuntimeConfigService:
 
     def reload(self) -> AppSettings:
         return self.load_persisted(overwrite=True)
+
+    def reset_to_defaults(self) -> AppSettings:
+        with self._lock:
+            self._settings = self._defaults.model_copy(deep=True)
+            self._persist_locked()
+            return self._settings.model_copy(deep=True)
 
     def _persist_locked(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)

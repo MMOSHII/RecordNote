@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import time
-import uuid
 from typing import Any, Dict
 
 from fastapi import HTTPException
@@ -12,11 +11,14 @@ from filelock import FileLock, Timeout
 
 from app.core.config import RuntimeConfigService
 from app.core.constants import MAX_UPLOAD_CHUNKS, UPLOADS_SUBDIR
+from app.services.chunk_tracker import ChunkTracker
+from app.services.manifest_manager import ManifestManager
 from app.services.manifest_service import ManifestService
 from app.services.transcription_pipeline import TranscriptionPipelineService
+from app.services.upload_session_service import UploadSessionService
 from app.services.webhook_service import WebhookService
 from app.utils.file_utils import now_iso
-from app.utils.path_utils import safe_file_suffix, safe_join, sanitize_name
+from app.utils.path_utils import safe_join, sanitize_name
 from app.utils.validation_utils import validate_audio_upload
 
 
@@ -33,6 +35,8 @@ class UploadService:
         self._pipeline_service = pipeline_service
         self._manifest_service = manifest_service
         self._webhook_service = webhook_service
+        self._upload_session_service = UploadSessionService(config_service)
+        self._manifest_manager = ManifestManager(manifest_service or ManifestService())
 
     def upload_dir(self, user_id: str, upload_id: str) -> str:
         safe_uid = sanitize_name(upload_id, "upload_id")
@@ -74,26 +78,38 @@ class UploadService:
         validate_audio_upload(filename)
         if total_chunks < 1 or total_chunks > MAX_UPLOAD_CHUNKS:
             raise HTTPException(status_code=400, detail=f"total_chunks must be between 1 and {MAX_UPLOAD_CHUNKS}.")
-        orig_filename = filename or "recording"
-        orig_suffix = safe_file_suffix(orig_filename)
-        safe_stem = TranscriptionPipelineService.build_safe_stem(orig_filename)
-        upload_id = f"up_{uuid.uuid4().hex}"
-        upload_directory = self.upload_dir(user_id, upload_id)
-        os.makedirs(upload_directory, exist_ok=True)
-        state: Dict[str, Any] = {
-            "upload_id": upload_id,
-            "user_id": user_id,
-            "original_filename": orig_filename,
-            "safe_stem": safe_stem,
-            "orig_suffix": orig_suffix,
-            "total_chunks": total_chunks,
-            "file_size": file_size,
-            "transcribe_lang": transcribe_lang,
-            "received_chunks": [],
-            "created_at": now_iso(),
-        }
+        state = self._upload_session_service.build_initial_state(
+            user_id=user_id,
+            filename=filename,
+            total_chunks=total_chunks,
+            file_size=file_size,
+            transcribe_lang=transcribe_lang,
+        )
+        upload_id = state["upload_id"]
+        folder_name = state["folder_name"]
+        upload_directory, job_dir = self._upload_session_service.ensure_directories(
+            user_id=user_id,
+            upload_id=upload_id,
+            folder_name=folder_name,
+        )
+        self._manifest_manager.init_for_upload_session(
+            job_dir=job_dir,
+            user_id=user_id,
+            folder_name=folder_name,
+            safe_stem=state["safe_stem"],
+            original_filename=state["original_filename"],
+            upload_id=upload_id,
+            total_chunks=total_chunks,
+            file_size=file_size,
+            transcribe_lang=transcribe_lang,
+        )
         self.write_upload_state(upload_directory, state)
-        return {"upload_id": upload_id, "total_chunks": total_chunks, "received_chunks": []}
+        return {
+            "upload_id": upload_id,
+            "folder_name": folder_name,
+            "total_chunks": total_chunks,
+            "received_chunks": [],
+        }
 
     def save_chunk(self, *, user_id: str, upload_id: str, chunk_index: int, chunk_file) -> Dict[str, Any]:
         upload_directory = self.upload_dir(user_id, upload_id)
@@ -111,24 +127,27 @@ class UploadService:
                 if state.get("user_id") != user_id:
                     raise HTTPException(status_code=403, detail="Access denied.")
                 total_chunks: int = state["total_chunks"]
-                if chunk_index < 0 or chunk_index >= total_chunks:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"chunk_index must be between 0 and {total_chunks - 1}.",
-                    )
+                state = ChunkTracker.record_chunk(state, chunk_index, os.path.getsize(chunk_path))
+                state["updated_at"] = now_iso()
                 received = state.get("received_chunks", [])
-                if chunk_index not in received:
-                    received.append(chunk_index)
-                    received.sort()
-                    state["received_chunks"] = received
-                    with open(state_path, "w", encoding="utf-8") as handle:
-                        json.dump(state, handle, ensure_ascii=False, indent=2)
+                with open(state_path, "w", encoding="utf-8") as handle:
+                    json.dump(state, handle, ensure_ascii=False, indent=2)
         except Timeout:
             raise HTTPException(status_code=503, detail=f"Server busy tracking chunk {chunk_index}. Please retry.")
 
+        folder_name = state.get("folder_name")
+        if folder_name:
+            job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, sanitize_name(folder_name, "folder_name"))
+            self._manifest_manager.update_upload_progress(
+                job_dir=job_dir,
+                received_chunks=received,
+                total_chunks=total_chunks,
+                bytes_received=int(state.get("bytes_received", 0)),
+            )
         all_received = len(received) == total_chunks
         return {
             "upload_id": upload_id,
+            "folder_name": folder_name,
             "chunk_index": chunk_index,
             "total_chunks": total_chunks,
             "received_chunks": received,
@@ -178,10 +197,16 @@ class UploadService:
         safe_stem: str = state["safe_stem"]
         orig_suffix: str = state["orig_suffix"]
         transcribe_lang = transcribe_lang or state.get("transcribe_lang")
-
-        folder_name = f"{safe_stem}_{int(time.time())}"
-        job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, folder_name)
+        folder_name = state.get("folder_name") or f"{safe_stem}_{int(time.time())}"
+        job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, sanitize_name(folder_name, "folder_name"))
         os.makedirs(job_dir, exist_ok=True)
+        try:
+            manifest = self._manifest_service.read(job_dir)
+            manifest.setdefault("status", {})["transcribe"] = "processing"
+            manifest["updated_at"] = now_iso()
+            self._manifest_service.write(job_dir, manifest)
+        except Exception:
+            pass
         start = time.monotonic()
         tmp_path = safe_join(job_dir, f"_upload{orig_suffix}")
         with open(tmp_path, "wb") as out_file:
@@ -215,7 +240,7 @@ class UploadService:
             transcript_paths=transcript_result,
             elapsed=elapsed,
         )
-        self._manifest_service.write(job_dir, manifest)
+        self._manifest_manager.merge_final_manifest(job_dir=job_dir, final_manifest=manifest)
         if webhook_url:
             background_tasks.add_task(
                 self._webhook_service.fire,
