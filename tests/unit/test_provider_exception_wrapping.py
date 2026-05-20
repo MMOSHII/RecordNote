@@ -1,7 +1,17 @@
 import pytest
+import importlib.util
+from pathlib import Path
 
 from app.core.llm_errors import LLMProviderError
-from utils.summarize_conv import LlamaCppProvider, OpenAIProvider
+
+
+_MODULE_PATH = Path(__file__).resolve().parents[2] / "utils" / "summarize_conv.py"
+_SPEC = importlib.util.spec_from_file_location("tests._summarize_conv", _MODULE_PATH)
+assert _SPEC and _SPEC.loader
+_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_MODULE)
+OpenAIProvider = _MODULE.OpenAIProvider
+LlamaCppProvider = _MODULE.LlamaCppProvider
 
 
 def test_openai_provider_ask_wraps_provider_errors():
