@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -18,6 +19,9 @@ from app.utils.path_utils import safe_join, sanitize_name
 
 
 class HistoryService:
+    _rename_locks: Dict[str, threading.Lock] = {}
+    _rename_locks_guard = threading.Lock()
+
     def __init__(
         self,
         *,
@@ -43,6 +47,16 @@ class HistoryService:
             or manifest.get("folder_name")
             or "Untitled"
         )
+
+    @classmethod
+    def _lock_for_history(cls, *, user_id: str, history_id: str) -> threading.Lock:
+        key = f"{sanitize_name(user_id, 'user_id')}::{sanitize_name(history_id, 'history_id')}"
+        with cls._rename_locks_guard:
+            lock = cls._rename_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                cls._rename_locks[key] = lock
+            return lock
 
     @staticmethod
     def _detect_dominant_language(json_path: str):
@@ -110,26 +124,28 @@ class HistoryService:
         return {**manifest, "display_title": self._display_title(manifest), "detected_source_language": detected_source_language}
 
     def rename_history(self, *, user_id: str, history_id: str, title: str) -> Dict[str, Any]:
-        manifest = self._history_repository.read_manifest(user_id=user_id, history_id=history_id)
         clean_title = self._rename_service.sanitize_title(title)
-        if clean_title == self._display_title(manifest):
-            return {
-                "history_id": sanitize_name(history_id, "history_id"),
-                "title": clean_title,
-                "updated_at": manifest.get("updated_at"),
-            }
+        history_key = sanitize_name(history_id, "history_id")
+        with self._lock_for_history(user_id=user_id, history_id=history_key):
+            manifest = self._history_repository.read_manifest(user_id=user_id, history_id=history_key)
+            if clean_title == self._display_title(manifest):
+                return {
+                    "history_id": history_key,
+                    "title": clean_title,
+                    "updated_at": manifest.get("updated_at"),
+                }
 
-        manifest.setdefault("metadata", {})
-        manifest["metadata"].setdefault("original_folder_name", manifest.get("folder_name"))
-        manifest["metadata"].setdefault("original_file_name", manifest.get("file_name"))
-        manifest["title"] = clean_title
-        manifest["updated_at"] = now_iso()
-        self._history_repository.write_manifest(user_id=user_id, history_id=history_id, manifest=manifest)
-        return {
-            "history_id": sanitize_name(history_id, "history_id"),
-            "title": clean_title,
-            "updated_at": manifest["updated_at"],
-        }
+            manifest.setdefault("metadata", {})
+            manifest["metadata"].setdefault("original_folder_name", manifest.get("folder_name"))
+            manifest["metadata"].setdefault("original_file_name", manifest.get("file_name"))
+            manifest["title"] = clean_title
+            manifest["updated_at"] = now_iso()
+            self._history_repository.write_manifest(user_id=user_id, history_id=history_key, manifest=manifest)
+            return {
+                "history_id": history_key,
+                "title": clean_title,
+                "updated_at": manifest["updated_at"],
+            }
 
     def resolve_download(
         self,
