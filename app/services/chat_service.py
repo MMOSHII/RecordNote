@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
+from app.core.security_exceptions import SecurityValidationError
 from app.services.prompt_safety_service import PromptSafetyService
 from app.core.config import RuntimeConfigService
 from app.services.manifest_service import ManifestService
@@ -59,9 +60,15 @@ class ChatService:
         folder_name = sanitize_name(folder_name, "folder_name")
         file_name = sanitize_name(file_name, "file_name")
         try:
-            question = self._prompt_safety.validate_input(question, field_name="question")
+            question = self._prompt_safety.ensure_safe_input(
+                question,
+                field_name="question",
+                source="chat_question",
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        except SecurityValidationError:
+            raise
         safe_question = self._prompt_safety.sanitize_untrusted_text(question, source="chat_question")
         job_dir = safe_join(self._config_service.snapshot().base_dir, user_id, folder_name)
         self._manifest_service.read(job_dir)

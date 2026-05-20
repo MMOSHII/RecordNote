@@ -64,7 +64,7 @@ class PromptTemplateService:
             if estimate > token_budget:
                 max_chars = max(128, token_budget * 4)
                 rendered = rendered[:max_chars] + "\n...[truncated due to token budget]"
-                self._logger.info(
+                self._logger.debug(
                     "Prompt token budget truncation applied",
                     extra={
                         "event": "prompt_budget_truncated",

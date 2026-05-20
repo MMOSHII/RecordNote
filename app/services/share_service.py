@@ -11,13 +11,21 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.core.config import RuntimeConfigService
+from app.services.rename_service import RenameService
 from app.services.share_repository import ShareRepository
 
 
 class ShareService:
-    def __init__(self, *, config_service: RuntimeConfigService, share_repository: ShareRepository) -> None:
+    def __init__(
+        self,
+        *,
+        config_service: RuntimeConfigService,
+        share_repository: ShareRepository,
+        rename_service: Optional[RenameService] = None,
+    ) -> None:
         self._config_service = config_service
         self._share_repository = share_repository
+        self._rename_service = rename_service or RenameService()
 
     @staticmethod
     def _now() -> datetime:
@@ -108,3 +116,15 @@ class ShareService:
             "expires_at": record.get("expires_at"),
         }
 
+    def rename_share(self, *, user_id: str, share_id: str, title: str) -> Dict[str, Any]:
+        record = self._share_repository.read_share(share_id)
+        if record.get("owner_user_id") != user_id:
+            raise HTTPException(status_code=404, detail="Share not found.")
+        clean_title = self._rename_service.sanitize_title(title)
+        record["updated_at"] = self._iso(self._now())
+        record["title"] = clean_title
+        payload = record.setdefault("payload", {})
+        metadata = payload.setdefault("metadata", {})
+        metadata["title"] = clean_title
+        self._share_repository.save_share(record)
+        return {"share_id": share_id, "title": clean_title, "updated_at": record["updated_at"]}

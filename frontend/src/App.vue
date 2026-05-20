@@ -70,6 +70,7 @@
     <!-- Padding for mobile bottom nav -->
     <div v-if="store.state.token" class="md:hidden h-16" />
     <PipelineModal />
+    <NotificationContainer />
   </div>
 </template>
 
@@ -81,6 +82,7 @@ import { refreshAccessToken } from './services/authService'
 import NavIcon from './components/NavIcon.vue'
 import ErrorBoundary from './components/ErrorBoundary.vue'
 import PipelineModal from './components/PipelineModal.vue'
+import NotificationContainer from './components/notifications/NotificationContainer.vue'
 import { useI18n } from './i18n/index.js'
 import { useScrollReveal } from './composables/useScrollReveal'
 

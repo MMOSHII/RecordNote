@@ -3,21 +3,60 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
 from app.core.config import RuntimeConfigService
 from app.core.constants import FILE_KEY_MAP
+from app.repositories.history_repository import HistoryRepository
 from app.services.manifest_service import ManifestService
+from app.services.rename_service import RenameService
+from app.utils.file_utils import now_iso
 from app.utils.language_utils import detect_job_language
 from app.utils.path_utils import safe_join, sanitize_name
 
 
 class HistoryService:
-    def __init__(self, *, config_service: RuntimeConfigService, manifest_service: ManifestService) -> None:
+    _rename_locks: Dict[str, threading.Lock] = {}
+    _rename_locks_guard = threading.Lock()
+
+    def __init__(
+        self,
+        *,
+        config_service: RuntimeConfigService,
+        manifest_service: ManifestService,
+        history_repository: Optional[HistoryRepository] = None,
+        rename_service: Optional[RenameService] = None,
+    ) -> None:
         self._config_service = config_service
         self._manifest_service = manifest_service
+        self._history_repository = history_repository or HistoryRepository(
+            config_service=config_service,
+            manifest_service=manifest_service,
+        )
+        self._rename_service = rename_service or RenameService()
+
+    @staticmethod
+    def _display_title(manifest: Dict[str, Any]) -> str:
+        return str(
+            manifest.get("title")
+            or manifest.get("display_title")
+            or manifest.get("file_name")
+            or manifest.get("folder_name")
+            or "Untitled"
+        )
+
+    @classmethod
+    def _lock_for_history(cls, *, user_id: str, history_id: str) -> threading.Lock:
+        key = f"{sanitize_name(user_id, 'user_id')}::{sanitize_name(history_id, 'history_id')}"
+        with cls._rename_locks_guard:
+            lock = cls._rename_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                cls._rename_locks[key] = lock
+            return lock
 
     @staticmethod
     def _detect_dominant_language(json_path: str):
@@ -52,7 +91,9 @@ class HistoryService:
             if not os.path.exists(os.path.join(job_dir, "manifest.json")):
                 continue
             try:
-                jobs.append(self._manifest_service.read(job_dir))
+                manifest = self._manifest_service.read(job_dir)
+                manifest["display_title"] = self._display_title(manifest)
+                jobs.append(manifest)
             except Exception:
                 continue
         total = len(jobs)
@@ -80,7 +121,31 @@ class HistoryService:
                 safe_join=safe_join,
                 detect_dominant_language=self._detect_dominant_language,
             )
-        return {**manifest, "detected_source_language": detected_source_language}
+        return {**manifest, "display_title": self._display_title(manifest), "detected_source_language": detected_source_language}
+
+    def rename_history(self, *, user_id: str, history_id: str, title: str) -> Dict[str, Any]:
+        clean_title = self._rename_service.sanitize_title(title)
+        history_key = sanitize_name(history_id, "history_id")
+        with self._lock_for_history(user_id=user_id, history_id=history_key):
+            manifest = self._history_repository.read_manifest(user_id=user_id, history_id=history_key)
+            if clean_title == self._display_title(manifest):
+                return {
+                    "history_id": history_key,
+                    "title": clean_title,
+                    "updated_at": manifest.get("updated_at"),
+                }
+
+            manifest.setdefault("metadata", {})
+            manifest["metadata"].setdefault("original_folder_name", manifest.get("folder_name"))
+            manifest["metadata"].setdefault("original_file_name", manifest.get("file_name"))
+            manifest["title"] = clean_title
+            manifest["updated_at"] = now_iso()
+            self._history_repository.write_manifest(user_id=user_id, history_id=history_key, manifest=manifest)
+            return {
+                "history_id": history_key,
+                "title": clean_title,
+                "updated_at": manifest["updated_at"],
+            }
 
     def resolve_download(
         self,

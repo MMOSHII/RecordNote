@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
+from app.core.security_exceptions import SecurityValidationError
 from app.services.ai_inference_manager import AIInferenceManager
 from app.services.context_builder_service import ContextBuilderService
 from app.services.conversation_memory_service import ConversationMemoryService
@@ -54,6 +55,9 @@ class ChatbotService:
     def delete_session(self, *, user_id: str, session_id: str) -> Dict[str, Any]:
         return self._conversation_memory_service.delete_session(user_id=user_id, session_id=session_id)
 
+    def rename_session(self, *, user_id: str, session_id: str, title: str) -> Dict[str, Any]:
+        return self._conversation_memory_service.rename_session(user_id=user_id, session_id=session_id, title=title)
+
     async def send_message(
         self,
         *,
@@ -67,9 +71,15 @@ class ChatbotService:
         context_window_chars: Optional[int],
     ) -> Dict[str, Any]:
         try:
-            clean_question = self._prompt_safety.validate_input(question, field_name="question")
+            clean_question = self._prompt_safety.ensure_safe_input(
+                question,
+                field_name="question",
+                source="chatbot_question",
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        except SecurityValidationError:
+            raise
         clean_question = self._prompt_safety.sanitize_untrusted_text(clean_question, source="chatbot_question")
 
         if session_id:

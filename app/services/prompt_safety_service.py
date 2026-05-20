@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from app.core.security_exceptions import SecurityValidationError
+
 
 @dataclass
 class PromptSafetyPolicy:
@@ -56,6 +58,17 @@ class PromptSafetyService:
             raise ValueError(f"{field_name} is required")
         if len(value) > self._policy.max_input_chars:
             raise ValueError(f"{field_name} exceeds max length ({self._policy.max_input_chars})")
+        return value
+
+    def ensure_safe_input(self, text: str, *, field_name: str = "input", source: str = "user") -> str:
+        value = self.validate_input(text, field_name=field_name)
+        findings = self.detect_injection(value)
+        if findings:
+            self._logger.warning(
+                "Unsafe prompt blocked",
+                extra={"event": "prompt_blocked", "source": source, "field_name": field_name, "findings": findings},
+            )
+            raise SecurityValidationError()
         return value
 
     def sanitize_untrusted_text(self, text: str, *, source: str = "user") -> str:

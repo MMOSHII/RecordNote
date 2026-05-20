@@ -16,15 +16,21 @@ from app.services.share_service import ShareService
 
 class _AuthStub:
     def resolve_user(self, token: str) -> str:
-        if token != "token-ok":
-            raise ValueError("bad token")
-        return "user_a"
+        if token == "token-ok":
+            return "user_a"
+        if token == "token-b":
+            return "user_b"
+        raise ValueError("bad token")
 
     def resolve_user_from_auth(self, google_token=None, authorization=None) -> str:
         if google_token == "token-ok":
             return "user_a"
+        if google_token == "token-b":
+            return "user_b"
         if authorization == "Bearer token-ok":
             return "user_a"
+        if authorization == "Bearer token-b":
+            return "user_b"
         raise ValueError("bad token")
 
 
@@ -84,7 +90,25 @@ def test_share_create_get_delete(tmp_path: Path):
     assert payload["metadata"]["folder_name"] == "job_1"
     assert payload["summary"] == "hello summary"
 
+    rename_resp = client.patch(
+        f"/api/v1/share/{share_id}/rename",
+        params={"google_token": "token-ok"},
+        json={"title": "Shared Meeting Notes"},
+    )
+    assert rename_resp.status_code == 200
+    assert rename_resp.json()["title"] == "Shared Meeting Notes"
+
+    read_renamed = client.get(f"/api/v1/share/{share_id}", params={"token": token, "sig": sig})
+    assert read_renamed.status_code == 200
+    assert read_renamed.json()["metadata"]["title"] == "Shared Meeting Notes"
+
+    unauthorized_rename = client.patch(
+        f"/api/v1/share/{share_id}/rename",
+        params={"google_token": "token-b"},
+        json={"title": "Should Fail"},
+    )
+    assert unauthorized_rename.status_code == 404
+
     delete_resp = client.delete(f"/api/v1/share/{share_id}", params={"google_token": "token-ok"})
     assert delete_resp.status_code == 200
     assert delete_resp.json()["revoked"] is True
-

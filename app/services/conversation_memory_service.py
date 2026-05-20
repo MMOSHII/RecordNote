@@ -7,11 +7,13 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.services.chatbot_repository import ChatbotRepository
+from app.services.rename_service import RenameService
 
 
 class ConversationMemoryService:
-    def __init__(self, *, repository: ChatbotRepository) -> None:
+    def __init__(self, *, repository: ChatbotRepository, rename_service: Optional[RenameService] = None) -> None:
         self._repository = repository
+        self._rename_service = rename_service or RenameService()
 
     @staticmethod
     def _now() -> str:
@@ -130,3 +132,19 @@ class ConversationMemoryService:
         self._repository.write_history_sessions(user_id=user_id, history_id=found["history_id"], payload=payload)
         return {"session_id": session.get("session_id"), "deleted": True}
 
+    def rename_session(self, *, user_id: str, session_id: str, title: str) -> Dict[str, Any]:
+        found = self._repository.find_session(user_id=user_id, session_id=session_id)
+        if not found:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        payload = found["payload"]
+        session = payload["sessions"][found["session_index"]]
+        clean_title = self._rename_service.sanitize_title(title)
+        session["title"] = clean_title
+        session["updated_at"] = self._now()
+        self._repository.write_history_sessions(user_id=user_id, history_id=found["history_id"], payload=payload)
+        return {
+            "history_id": found["history_id"],
+            "session_id": session.get("session_id"),
+            "title": clean_title,
+            "updated_at": session["updated_at"],
+        }

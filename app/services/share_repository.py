@@ -78,6 +78,7 @@ class ShareRepository:
             "metadata": {
                 "folder_name": manifest.get("folder_name"),
                 "file_name": manifest.get("file_name"),
+                "title": manifest.get("title") or manifest.get("display_title") or manifest.get("file_name") or manifest.get("folder_name"),
                 "created_at": manifest.get("created_at"),
                 "updated_at": manifest.get("updated_at"),
                 "status": manifest.get("status"),
@@ -89,4 +90,3 @@ class ShareRepository:
             "visualization": visualization,
             "flashcards": read_json_list("flashcards_json"),
         }
-
