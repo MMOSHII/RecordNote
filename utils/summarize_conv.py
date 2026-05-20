@@ -30,6 +30,8 @@ class OllamaProvider(LLMProvider):
 
         self.ollama = ollama
         self.model = model
+        self._provider_name = "ollama"
+        self._model_name = model
         self._ensure_model()
 
     def _ensure_model(self):
@@ -45,11 +47,14 @@ class OllamaProvider(LLMProvider):
             raise
 
     def ask(self, prompt: str) -> str:
-        r = self.ollama.chat(
-            model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return r["message"]["content"]
+        try:
+            r = self.ollama.chat(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return r["message"]["content"]
+        except Exception as exc:
+            raise normalize_provider_exception(self._provider_name, self._model_name, exc) from exc
 
 
 class OpenAIProvider(LLMProvider):
@@ -60,13 +65,18 @@ class OpenAIProvider(LLMProvider):
 
         self.client = OpenAI(api_key=api_key or os.getenv("OPENAI_API_KEY"))
         self.model = model
+        self._provider_name = "openai"
+        self._model_name = model
 
     def ask(self, prompt: str) -> str:
-        r = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return r.choices[0].message.content
+        try:
+            r = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return r.choices[0].message.content
+        except Exception as exc:
+            raise normalize_provider_exception(self._provider_name, self._model_name, exc) from exc
 
 
 class ClaudeProvider(LLMProvider):
@@ -77,14 +87,19 @@ class ClaudeProvider(LLMProvider):
             api_key=api_key or os.getenv("ANTHROPIC_API_KEY")
         )
         self.model = model
+        self._provider_name = "claude"
+        self._model_name = model
 
     def ask(self, prompt: str) -> str:
-        r = self.client.messages.create(
-            model=self.model,
-            max_tokens=2048,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return r.content[0].text
+        try:
+            r = self.client.messages.create(
+                model=self.model,
+                max_tokens=2048,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return r.content[0].text
+        except Exception as exc:
+            raise normalize_provider_exception(self._provider_name, self._model_name, exc) from exc
 
 
 class GeminiProvider(LLMProvider):
@@ -112,13 +127,18 @@ class GroqProvider(LLMProvider):
 
         self.client = Groq(api_key=api_key or os.getenv("GROQ_API_KEY"))
         self.model = model
+        self._provider_name = "groq"
+        self._model_name = model
 
     def ask(self, prompt: str) -> str:
-        r = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return r.choices[0].message.content
+        try:
+            r = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return r.choices[0].message.content
+        except Exception as exc:
+            raise normalize_provider_exception(self._provider_name, self._model_name, exc) from exc
 
 
 class LlamaCppProvider(LLMProvider):
@@ -166,12 +186,17 @@ class LlamaCppProvider(LLMProvider):
             **({"chat_format": chat_format} if chat_format else {}),
             verbose=False,
         )
+        self._provider_name = "llama_cpp"
+        self._model_name = model_path
 
     def ask(self, prompt: str) -> str:
-        output = self._llm.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}]
-        )
-        return output["choices"][0]["message"]["content"]
+        try:
+            output = self._llm.create_chat_completion(
+                messages=[{"role": "user", "content": prompt}]
+            )
+            return output["choices"][0]["message"]["content"]
+        except Exception as exc:
+            raise normalize_provider_exception(self._provider_name, self._model_name, exc) from exc
 
 
 # Provider registry — add new providers here
