@@ -30,6 +30,7 @@ from app.services.rename_service import RenameService
 from app.services.session_service import SessionService
 from app.services.share_repository import ShareRepository
 from app.services.share_service import ShareService
+from app.services.stt_provider_manager import STTProviderManager
 from app.services.summary_service import SummaryService
 from app.services.token_service import TokenService
 from app.services.transcription_service import TranscriptionService
@@ -49,10 +50,12 @@ _rename_service = RenameService()
 _webhook_service = WebhookService(_config_service)
 _auth_service = AuthService(_config_service)
 _estimate_service = EstimateService(_config_service)
+_stt_provider_manager = STTProviderManager(_config_service)
 _transcription_service = TranscriptionService(
     config_service=_config_service,
     manifest_service=_manifest_service,
     webhook_service=_webhook_service,
+    stt_provider_manager=_stt_provider_manager,
     logger=_logger,
 )
 _upload_service = UploadService(
@@ -167,6 +170,10 @@ def get_estimate_service() -> EstimateService:
 
 def get_transcription_service() -> TranscriptionService:
     return _transcription_service
+
+
+def get_stt_provider_manager() -> STTProviderManager:
+    return _stt_provider_manager
 
 
 def get_upload_service() -> UploadService:

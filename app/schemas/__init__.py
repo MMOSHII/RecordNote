@@ -26,6 +26,13 @@ from app.schemas.pipeline import (
     TranslateRequest,
     VisualizeRequest,
 )
+from app.schemas.stt_provider_schema import (
+    STTProviderConfigPatchRequest,
+    STTProviderConfigResponse,
+    STTProviderHealth,
+    STTProviderHealthResponse,
+    STTProviderTestRequest,
+)
 
 __all__ = [
     "ChangePasswordRequest",
@@ -52,4 +59,9 @@ __all__ = [
     "SummarizeRequest",
     "TranslateRequest",
     "VisualizeRequest",
+    "STTProviderConfigPatchRequest",
+    "STTProviderConfigResponse",
+    "STTProviderHealth",
+    "STTProviderHealthResponse",
+    "STTProviderTestRequest",
 ]

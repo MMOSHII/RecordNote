@@ -52,6 +52,7 @@
       :config="configStore.state.config || {}"
       @save="saveRuntimePatch"
     />
+    <SttProviderSettings v-if="showApiRuntimeConfig" />
     <ThemeSettings />
 
     <!-- LLM Provider Settings -->
@@ -447,6 +448,7 @@ import ApiSettingsPanel from '../components/settings/ApiSettingsPanel.vue'
 import AiProviderSettings from '../components/settings/AiProviderSettings.vue'
 import UploadSettings from '../components/settings/UploadSettings.vue'
 import PerformanceSettings from '../components/settings/PerformanceSettings.vue'
+import SttProviderSettings from '../components/settings/SttProviderSettings.vue'
 import ThemeSettings from '../components/settings/ThemeSettings.vue'
 import TermsConditionsModal from '../components/TermsConditionsModal.vue'
 

@@ -7,6 +7,7 @@ from app.api.routes.history_routes import router as history_router
 from app.api.routes.ollama_routes import router as ollama_router
 from app.api.routes.share_routes import router as share_router
 from app.api.routes.summary_routes import router as summary_router
+from app.api.routes.stt_provider_routes import router as stt_provider_router
 from app.api.routes.transcription_routes import router as transcription_router
 from app.api.routes.translation_routes import router as translation_router
 from app.api.routes.upload_routes import router as upload_router
@@ -14,6 +15,7 @@ from app.api.routes.visualization_routes import router as visualization_router
 
 ALL_ROUTERS = [
     config_router,
+    stt_provider_router,
     auth_router,
     transcription_router,
     upload_router,
