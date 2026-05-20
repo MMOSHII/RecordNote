@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from fastapi import HTTPException
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -21,6 +22,17 @@ class _ChatbotServiceStub:
         }
 
     async def send_message(self, **kwargs):
+        if kwargs["question"] == "unsafe":
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "success": False,
+                    "error": {
+                        "type": "prompt_injection_detected",
+                        "message": "Potential unsafe prompt detected. Your request was blocked for security reasons.",
+                    },
+                },
+            )
         return {
             "history_id": kwargs["history_id"],
             "session_id": kwargs.get("session_id") or "s1",
@@ -94,3 +106,16 @@ def test_chatbot_endpoints_support_session_lifecycle():
     )
     assert renamed.status_code == 200
     assert renamed.json()["title"] == "AI Research Discussion"
+
+
+def test_chatbot_security_block_response_shape():
+    client = TestClient(_make_app())
+
+    blocked = client.post(
+        "/api/v1/chat/job_1/message",
+        json={"google_token": "token-ok", "session_id": "s1", "question": "unsafe"},
+    )
+    assert blocked.status_code == 422
+    payload = blocked.json()
+    assert payload["detail"]["success"] is False
+    assert payload["detail"]["error"]["type"] == "prompt_injection_detected"

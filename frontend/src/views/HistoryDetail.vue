@@ -463,6 +463,7 @@
                 <div ref="chatScrollRef" class="flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-smooth">
                   <ChatMessageList :messages="chatMessages" :loading="chatLoading" />
                 </div>
+                <ChatWarningMessage v-if="chatSecurityWarning" :message="chatSecurityWarning" />
                 <div v-if="chatError" class="px-4 pb-2">
                   <div class="bg-red-50 border border-red-200 rounded-xl p-2.5 flex items-start gap-2">
                     <svg class="w-4 h-4 text-red-500 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
@@ -690,6 +691,7 @@ import { useI18n } from '../i18n/index.js'
 import ChatHistoryPanel from '../components/ChatHistoryPanel.jsx'
 import ChatInput from '../components/ChatInput.jsx'
 import ChatMessageList from '../components/ChatMessageList.jsx'
+import ChatWarningMessage from '../components/chat/ChatWarningMessage.vue'
 
 const route = useRoute()
 const store = useAppStore()
@@ -914,6 +916,7 @@ const activeChatSessionId = computed(() => String(chatBucket.value.activeSession
 const chatLoading = computed(() => Boolean(chatBucket.value.loadingMessages || chatBucket.value.sending))
 const chatSessionsLoading = computed(() => Boolean(chatBucket.value.loadingSessions))
 const chatError = computed(() => String(chatBucket.value.error || ''))
+const chatSecurityWarning = computed(() => String(chatBucket.value.securityWarning || ''))
 
 const sendChat = async (question) => {
   const clean = String(question || '').trim()
@@ -1215,6 +1218,7 @@ const resetDetailState = () => {
   chatState.loadingMessages = false
   chatState.sending = false
   chatState.error = ''
+  chatState.securityWarning = ''
   // Reset tab state
   activeTab.value = 'summary'
   activeTranscriptTab.value = 'editor'

@@ -5,6 +5,7 @@ import logging
 import warnings
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
@@ -15,6 +16,7 @@ from app.core.cors import build_cors_config
 from app.core.dependencies import get_config_service, get_rate_limiter
 from app.core.llm_errors import LLMProviderError, llm_provider_error_to_response
 from app.core.logging import configure_logging, request_tracing_middleware
+from app.core.security_exceptions import SecurityValidationError
 
 _CONFIG_SERVICE = get_config_service()
 _RATE_LIMITER = get_rate_limiter()
@@ -54,6 +56,11 @@ app = FastAPI(
 @app.exception_handler(LLMProviderError)
 async def handle_llm_provider_error(_: Request, exc: LLMProviderError):
     return llm_provider_error_to_response(exc)
+
+
+@app.exception_handler(SecurityValidationError)
+async def handle_security_validation_error(_: Request, exc: SecurityValidationError):
+    return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
 
 app.add_middleware(
