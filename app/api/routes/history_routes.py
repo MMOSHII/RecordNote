@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import get_auth_service, get_estimate_service, get_history_service
 from app.core.constants import ALL_ESTIMATE_STEPS, FileType
-from app.schemas import DeleteJobsRequest
+from app.schemas import DeleteJobsRequest, RenameTitleRequest
 from app.services.auth_service import AuthService
 from app.services.estimate_service import EstimateService
 from app.services.history_service import HistoryService
@@ -129,3 +129,17 @@ async def download(
         lang_pair=lang_pair,
     )
     return FileResponse(resolved["file_path"], filename=resolved["filename"])
+
+
+@router.patch("/history/{history_id}/rename")
+async def rename_history(
+    history_id: str,
+    req: RenameTitleRequest,
+    google_token: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    auth_service: AuthService = Depends(get_auth_service),
+    service: HistoryService = Depends(get_history_service),
+):
+    user_id = auth_service.resolve_user_from_auth(google_token=google_token, authorization=authorization)
+    payload = await run_in_threadpool(service.rename_history, user_id=user_id, history_id=history_id, title=req.title)
+    return JSONResponse(status_code=200, content=payload)

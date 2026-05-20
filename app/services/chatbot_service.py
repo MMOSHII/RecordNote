@@ -54,6 +54,9 @@ class ChatbotService:
     def delete_session(self, *, user_id: str, session_id: str) -> Dict[str, Any]:
         return self._conversation_memory_service.delete_session(user_id=user_id, session_id=session_id)
 
+    def rename_session(self, *, user_id: str, session_id: str, title: str) -> Dict[str, Any]:
+        return self._conversation_memory_service.rename_session(user_id=user_id, session_id=session_id, title=title)
+
     async def send_message(
         self,
         *,

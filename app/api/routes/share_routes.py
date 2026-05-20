@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_auth_service, get_share_service
-from app.schemas import ShareCreateRequest
+from app.schemas import RenameTitleRequest, ShareCreateRequest
 from app.services.auth_service import AuthService
 from app.services.share_service import ShareService
 
@@ -54,3 +54,16 @@ async def revoke_share(
     payload = service.revoke_share(user_id=user_id, share_id=share_id)
     return JSONResponse(status_code=200, content=payload)
 
+
+@router.patch("/{share_id}/rename")
+async def rename_share(
+    share_id: str,
+    req: RenameTitleRequest,
+    google_token: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    auth_service: AuthService = Depends(get_auth_service),
+    service: ShareService = Depends(get_share_service),
+):
+    user_id = auth_service.resolve_user_from_auth(google_token=google_token, authorization=authorization)
+    payload = service.rename_share(user_id=user_id, share_id=share_id, title=req.title)
+    return JSONResponse(status_code=200, content=payload)

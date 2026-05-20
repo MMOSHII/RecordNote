@@ -67,6 +67,17 @@ const postJson = (endpoint, payload, errorLabel, options = {}) =>
     signal: options.signal
   })
 
+const patchJson = (endpoint, payload, errorLabel, options = {}) =>
+  requestJson(`${store.getBaseUrl()}${endpoint}`, {
+    method: 'PATCH',
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+    errorLabel,
+    timeoutMs: options.timeoutMs ?? 15000,
+    retries: options.retries ?? 0,
+    signal: options.signal
+  })
+
 const fetchGetJsonWithDedup = async (cacheKey, endpoint, errorLabel, options = {}) => {
   const ttlMs = Number.isFinite(options.cacheTtlMs) ? options.cacheTtlMs : 0
   if (ttlMs > 0 && responseCache.has(cacheKey)) {
@@ -318,6 +329,14 @@ export async function deleteJobs(folderNames, options = {}) {
     folder_names: folderNames
   }, 'Delete failed', options)
   invalidateGetCaches(CACHE_KEY_PREFIX.HISTORY)
+  return result
+}
+
+export async function renameHistory(historyId, title, options = {}) {
+  const result = await patchJson(`/api/v1/history/${encodeURIComponent(historyId)}/rename`, {
+    title
+  }, 'Rename failed', options)
+  invalidateGetCaches(CACHE_KEY_PREFIX.HISTORY, `${CACHE_KEY_PREFIX.JOB}${historyId}`)
   return result
 }
 

@@ -26,6 +26,7 @@ from app.services.history_service import HistoryService
 from app.services.manifest_service import ManifestService
 from app.services.ollama_runtime_service import OllamaRuntimeService
 from app.services.password_service import PasswordService
+from app.services.rename_service import RenameService
 from app.services.session_service import SessionService
 from app.services.share_repository import ShareRepository
 from app.services.share_service import ShareService
@@ -44,6 +45,7 @@ _config_service = get_config_service()
 _settings = _config_service.snapshot()
 
 _manifest_service = ManifestService()
+_rename_service = RenameService()
 _webhook_service = WebhookService(_config_service)
 _auth_service = AuthService(_config_service)
 _estimate_service = EstimateService(_config_service)
@@ -65,11 +67,15 @@ _visualization_service = VisualizationService(config_service=_config_service, ma
 _flashcard_service = FlashcardService(config_service=_config_service, manifest_service=_manifest_service)
 _chat_service = ChatService(config_service=_config_service, manifest_service=_manifest_service)
 _chatbot_repository = ChatbotRepository(config_service=_config_service)
-_conversation_memory_service = ConversationMemoryService(repository=_chatbot_repository)
+_conversation_memory_service = ConversationMemoryService(repository=_chatbot_repository, rename_service=_rename_service)
 _context_builder_service = ContextBuilderService(config_service=_config_service, manifest_service=_manifest_service)
-_history_service = HistoryService(config_service=_config_service, manifest_service=_manifest_service)
+_history_service = HistoryService(
+    config_service=_config_service,
+    manifest_service=_manifest_service,
+    rename_service=_rename_service,
+)
 _share_repository = ShareRepository(config_service=_config_service, manifest_service=_manifest_service)
-_share_service = ShareService(config_service=_config_service, share_repository=_share_repository)
+_share_service = ShareService(config_service=_config_service, share_repository=_share_repository, rename_service=_rename_service)
 _ollama_runtime_service = OllamaRuntimeService(config_service=_config_service)
 _ai_inference_manager = AIInferenceManager(ollama_runtime_service=_ollama_runtime_service)
 _ai_pipeline_orchestrator_service = AIPipelineOrchestratorService(

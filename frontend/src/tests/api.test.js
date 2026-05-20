@@ -574,3 +574,22 @@ describe('fetchHistoryArtifactsParallel', () => {
     expect(progress.at(-1)).toBe(100)
   })
 })
+
+describe('renameHistory', () => {
+  it('PATCHes /api/v1/history/{historyId}/rename with title payload', async () => {
+    global.fetch = vi.fn().mockResolvedValue(makeResponse({ history_id: 'job_1', title: 'Meeting With Client A' }))
+    const data = await api.renameHistory('job_1', 'Meeting With Client A')
+    const [url, opts] = global.fetch.mock.calls[0]
+    expect(url).toBe('https://api.example.com/api/v1/history/job_1/rename')
+    expect(opts.method).toBe('PATCH')
+    expect(JSON.parse(opts.body)).toEqual({ title: 'Meeting With Client A' })
+    expect(data.title).toBe('Meeting With Client A')
+  })
+
+  it('URL-encodes special characters in history id', async () => {
+    global.fetch = vi.fn().mockResolvedValue(makeResponse({}))
+    await api.renameHistory('job/with spaces', 'Meeting')
+    const [url] = global.fetch.mock.calls[0]
+    expect(url).toContain('/api/v1/history/job%2Fwith%20spaces/rename')
+  })
+})

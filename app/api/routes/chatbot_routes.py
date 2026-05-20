@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_auth_service, get_chatbot_service
-from app.schemas import ChatbotMessageRequest, ChatbotSessionCreateRequest
+from app.schemas import ChatbotMessageRequest, ChatbotSessionCreateRequest, RenameTitleRequest
 from app.services.auth_service import AuthService
 from app.services.chatbot_service import ChatbotService
 
@@ -88,3 +88,16 @@ async def delete_chat_session(
 ):
     user_id = auth_service.resolve_user_from_auth(google_token=google_token, authorization=authorization)
     return JSONResponse(status_code=200, content=service.delete_session(user_id=user_id, session_id=session_id))
+
+
+@router.patch("/session/{session_id}/rename")
+async def rename_chat_session(
+    session_id: str,
+    req: RenameTitleRequest,
+    google_token: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    auth_service: AuthService = Depends(get_auth_service),
+    service: ChatbotService = Depends(get_chatbot_service),
+):
+    user_id = auth_service.resolve_user_from_auth(google_token=google_token, authorization=authorization)
+    return JSONResponse(status_code=200, content=service.rename_session(user_id=user_id, session_id=session_id, title=req.title))

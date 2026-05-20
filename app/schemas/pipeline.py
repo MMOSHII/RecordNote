@@ -42,6 +42,10 @@ class DeleteJobsRequest(BaseModel):
     folder_names: List[str]
 
 
+class RenameTitleRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
 class RetranscribeRequest(BaseModel):
     google_token: str
     folder_name: str

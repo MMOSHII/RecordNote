@@ -48,6 +48,9 @@ class _ChatbotServiceStub:
     def delete_session(self, *, user_id: str, session_id: str):
         return {"session_id": session_id, "deleted": True}
 
+    def rename_session(self, *, user_id: str, session_id: str, title: str):
+        return {"session_id": session_id, "title": title, "updated_at": "2026-01-01T00:00:00+00:00"}
+
 
 def _make_app() -> FastAPI:
     app = FastAPI()
@@ -84,3 +87,10 @@ def test_chatbot_endpoints_support_session_lifecycle():
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
 
+    renamed = client.patch(
+        "/api/v1/chat/session/s1/rename",
+        params={"google_token": "token-ok"},
+        json={"title": "AI Research Discussion"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "AI Research Discussion"
