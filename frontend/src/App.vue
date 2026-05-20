@@ -4,7 +4,7 @@
       href="#main-content"
       class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:bg-white focus:text-slate-900 focus:px-3 focus:py-2 focus:rounded-lg focus:shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-600"
     >
-      Skip to main content
+      {{ t('nav.skipMainContent') }}
     </a>
     <!-- Top Navigation Bar (only when authenticated) -->
     <nav
@@ -148,7 +148,6 @@ onBeforeUnmount(() => {
 
 const navLinks = computed(() => [
   { to: '/', label: t('nav.home'), icon: 'home' },
-  { to: '/pipeline', label: t('nav.pipeline'), icon: 'pipeline' },
   { to: '/history', label: t('nav.history'), icon: 'history' },
   { to: '/settings', label: t('nav.settings'), icon: 'settings' }
 ])
