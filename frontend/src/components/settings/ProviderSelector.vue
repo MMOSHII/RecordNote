@@ -10,6 +10,8 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
+
 const props = defineProps({
   modelValue: { type: String, default: '' },
   providers: { type: Array, default: () => [] }
@@ -20,6 +22,4 @@ const modelValueProxy = computed({
   get: () => props.modelValue,
   set: (value) => emit('update:modelValue', value)
 })
-
-import { computed } from 'vue'
 </script>

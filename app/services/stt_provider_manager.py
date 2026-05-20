@@ -64,10 +64,10 @@ class STTProviderManager:
                         lang=lang,
                     )
                     return {
+                        **result,
                         "provider": provider_name,
                         "attempt": attempt + 1,
                         "fallback_used": provider_name != settings.stt_active_provider,
-                        **result,
                     }
                 except STTProviderError as exc:
                     errors.append(f"{provider_name}: {exc.message}")
