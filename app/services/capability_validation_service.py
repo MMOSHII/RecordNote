@@ -70,7 +70,15 @@ class CapabilityValidationService:
         checks.extend(local_checks)
         lock_status = self._processing_lock_service.status(user_id=user_id)
 
-        ready = all(bool(item.get("ok")) for item in checks if item.get("name") in {"stt_active_provider", "openai_api", "google_api"} or item in local_checks)
+        # Only the active STT provider health and any failed local-model required checks are blocking.
+        # Missing cloud API keys are informational (app works with local providers).
+        critical_names = {"stt_active_provider"}
+        critical_names.update(c["name"] for c in local_checks if not c.get("ok"))
+        ready = all(
+            bool(item.get("ok"))
+            for item in checks
+            if item.get("name") in critical_names
+        )
         return {
             "ready": ready,
             "checks": checks,
