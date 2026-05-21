@@ -74,6 +74,9 @@ class AppSettings(BaseModel):
     rate_limit_requests_per_minute: int = 120
     share_url_secret: str = ""
     share_default_expiry_hours: int = 72
+    llm_provider: str = "ollama"
+    llm_model: str = ""
+    llm_api_key: str = ""
     ollama_max_concurrency: int = 1
     ollama_task_timeout_seconds: int = 600
     ollama_lightweight_mode: bool = False
@@ -84,6 +87,17 @@ class AppSettings(BaseModel):
     pipeline_retry_attempts: int = 2
     pipeline_retry_backoff_seconds: float = 0.5
     pipeline_lightweight_mode: bool = False
+    stt_active_provider: str = "faster_whisper"
+    stt_fallback_providers: list[str] = Field(default_factory=lambda: [
+        "whisper_cpp",
+        "local_transformer",
+        "openai",
+        "google",
+    ])
+    stt_retry_attempts: int = 1
+    stt_retry_backoff_seconds: float = 0.2
+    stt_request_timeout_seconds: int = 600
+    stt_providers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
     log_level: str = "INFO"
     log_json: bool = True
@@ -120,6 +134,9 @@ class RuntimeConfigService:
         data["config_admin_token"] = _mask_secret(data.get("config_admin_token"))
         data["webhook_secret"] = _mask_secret(data.get("webhook_secret"))
         data["api_tokens"] = "[configured]" if data.get("api_tokens") else ""
+        data["llm_api_key_configured"] = bool(data.get("llm_api_key"))
+        data["llm_api_key"] = "***" if data.get("llm_api_key") else ""
+        data["stt_providers"] = _sanitize_stt_provider_configs(data.get("stt_providers") or {})
         return data
 
     def update(self, patch: Dict[str, Any]) -> AppSettings:
@@ -201,6 +218,9 @@ def _load_from_env() -> AppSettings:
             rate_limit_requests_per_minute=int(os.getenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "120")),
             share_url_secret=os.getenv("SHARE_URL_SECRET", ""),
             share_default_expiry_hours=int(os.getenv("SHARE_DEFAULT_EXPIRY_HOURS", "72")),
+            llm_provider=os.getenv("LLM_PROVIDER", "ollama"),
+            llm_model=os.getenv("LLM_MODEL", ""),
+            llm_api_key=os.getenv("LLM_API_KEY", ""),
             ollama_max_concurrency=int(os.getenv("OLLAMA_MAX_CONCURRENCY", "1")),
             ollama_task_timeout_seconds=int(os.getenv("OLLAMA_TASK_TIMEOUT_SECONDS", "600")),
             ollama_lightweight_mode=_parse_bool("OLLAMA_LIGHTWEIGHT_MODE", False),
@@ -211,6 +231,15 @@ def _load_from_env() -> AppSettings:
             pipeline_retry_attempts=int(os.getenv("PIPELINE_RETRY_ATTEMPTS", "2")),
             pipeline_retry_backoff_seconds=float(os.getenv("PIPELINE_RETRY_BACKOFF_SECONDS", "0.5")),
             pipeline_lightweight_mode=_parse_bool("PIPELINE_LIGHTWEIGHT_MODE", False),
+            stt_active_provider=os.getenv("STT_ACTIVE_PROVIDER", "faster_whisper"),
+            stt_fallback_providers=_parse_csv(
+                "STT_FALLBACK_PROVIDERS",
+                ["whisper_cpp", "local_transformer", "openai", "google"],
+            ),
+            stt_retry_attempts=int(os.getenv("STT_RETRY_ATTEMPTS", "1")),
+            stt_retry_backoff_seconds=float(os.getenv("STT_RETRY_BACKOFF_SECONDS", "0.2")),
+            stt_request_timeout_seconds=int(os.getenv("STT_REQUEST_TIMEOUT_SECONDS", "600")),
+            stt_providers=_default_stt_provider_configs(),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_json=_parse_bool("LOG_JSON", True),
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/recordnote.log"),
@@ -266,3 +295,61 @@ def _mask_secret(value: Optional[str]) -> str:
     if not value:
         return ""
     return "***" + value[-4:]
+
+
+def _sanitize_stt_provider_configs(providers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    redacted: Dict[str, Dict[str, Any]] = {}
+    for name, cfg in providers.items():
+        item = dict(cfg or {})
+        has_key = bool(item.get("api_key")) or bool(item.get("api_key_env"))
+        item["api_key"] = "***" if has_key else ""
+        item["api_key_configured"] = has_key
+        redacted[name] = item
+    return redacted
+
+
+def _default_stt_provider_configs() -> Dict[str, Dict[str, Any]]:
+    return {
+        "faster_whisper": {
+            "enabled": _parse_bool("STT_PROVIDER_FASTER_WHISPER_ENABLED", True),
+            "priority": int(os.getenv("STT_PROVIDER_FASTER_WHISPER_PRIORITY", "10")),
+            "model": os.getenv("STT_PROVIDER_FASTER_WHISPER_MODEL", "medium"),
+            "timeout_seconds": int(os.getenv("STT_PROVIDER_FASTER_WHISPER_TIMEOUT_SECONDS", "600")),
+            "concurrency_limit": int(os.getenv("STT_PROVIDER_FASTER_WHISPER_CONCURRENCY_LIMIT", "1")),
+        },
+        "whisper_cpp": {
+            "enabled": _parse_bool("STT_PROVIDER_WHISPER_CPP_ENABLED", False),
+            "priority": int(os.getenv("STT_PROVIDER_WHISPER_CPP_PRIORITY", "20")),
+            "model": os.getenv("STT_PROVIDER_WHISPER_CPP_MODEL", ""),
+            "endpoint": os.getenv("WHISPER_CPP_EXECUTABLE", "whisper-cli"),
+            "timeout_seconds": int(os.getenv("STT_PROVIDER_WHISPER_CPP_TIMEOUT_SECONDS", "600")),
+            "concurrency_limit": int(os.getenv("STT_PROVIDER_WHISPER_CPP_CONCURRENCY_LIMIT", "1")),
+        },
+        "local_transformer": {
+            "enabled": _parse_bool("STT_PROVIDER_LOCAL_TRANSFORMER_ENABLED", False),
+            "priority": int(os.getenv("STT_PROVIDER_LOCAL_TRANSFORMER_PRIORITY", "30")),
+            "model": os.getenv("STT_PROVIDER_LOCAL_TRANSFORMER_MODEL", "openai/whisper-small"),
+            "timeout_seconds": int(os.getenv("STT_PROVIDER_LOCAL_TRANSFORMER_TIMEOUT_SECONDS", "600")),
+            "concurrency_limit": int(os.getenv("STT_PROVIDER_LOCAL_TRANSFORMER_CONCURRENCY_LIMIT", "1")),
+        },
+        "openai": {
+            "enabled": _parse_bool("STT_PROVIDER_OPENAI_ENABLED", False),
+            "priority": int(os.getenv("STT_PROVIDER_OPENAI_PRIORITY", "40")),
+            "model": os.getenv("STT_PROVIDER_OPENAI_MODEL", "gpt-4o-mini-transcribe"),
+            "endpoint": os.getenv("STT_PROVIDER_OPENAI_ENDPOINT", ""),
+            "api_key": os.getenv("STT_PROVIDER_OPENAI_API_KEY", ""),
+            "api_key_env": os.getenv("STT_PROVIDER_OPENAI_API_KEY_ENV", "OPENAI_API_KEY"),
+            "timeout_seconds": int(os.getenv("STT_PROVIDER_OPENAI_TIMEOUT_SECONDS", "180")),
+            "concurrency_limit": int(os.getenv("STT_PROVIDER_OPENAI_CONCURRENCY_LIMIT", "4")),
+        },
+        "google": {
+            "enabled": _parse_bool("STT_PROVIDER_GOOGLE_ENABLED", False),
+            "priority": int(os.getenv("STT_PROVIDER_GOOGLE_PRIORITY", "50")),
+            "model": os.getenv("STT_PROVIDER_GOOGLE_MODEL", "latest_long"),
+            "endpoint": os.getenv("STT_PROVIDER_GOOGLE_ENDPOINT", "https://speech.googleapis.com/v1/speech:recognize"),
+            "api_key": os.getenv("STT_PROVIDER_GOOGLE_API_KEY", ""),
+            "api_key_env": os.getenv("STT_PROVIDER_GOOGLE_API_KEY_ENV", "GOOGLE_SPEECH_API_KEY"),
+            "timeout_seconds": int(os.getenv("STT_PROVIDER_GOOGLE_TIMEOUT_SECONDS", "180")),
+            "concurrency_limit": int(os.getenv("STT_PROVIDER_GOOGLE_CONCURRENCY_LIMIT", "4")),
+        },
+    }

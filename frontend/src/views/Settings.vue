@@ -52,6 +52,7 @@
       :config="configStore.state.config || {}"
       @save="saveRuntimePatch"
     />
+    <SttProviderSettings v-if="showApiRuntimeConfig" />
     <ThemeSettings />
 
     <!-- LLM Provider Settings -->
@@ -447,6 +448,7 @@ import ApiSettingsPanel from '../components/settings/ApiSettingsPanel.vue'
 import AiProviderSettings from '../components/settings/AiProviderSettings.vue'
 import UploadSettings from '../components/settings/UploadSettings.vue'
 import PerformanceSettings from '../components/settings/PerformanceSettings.vue'
+import SttProviderSettings from '../components/settings/SttProviderSettings.vue'
 import ThemeSettings from '../components/settings/ThemeSettings.vue'
 import TermsConditionsModal from '../components/TermsConditionsModal.vue'
 
@@ -669,10 +671,24 @@ const testConnection = async () => {
 const loadRuntimeConfig = async () => {
   if (!showApiRuntimeConfig.value) return
   await configStore.loadConfig()
+  const runtimeConfig = configStore.state.config || {}
+  if (runtimeConfig.llm_provider) {
+    settings.provider = runtimeConfig.llm_provider
+  }
+  settings.model = runtimeConfig.llm_model || ''
 }
 
 const saveRuntimePatch = async (patch) => {
   await configStore.patchConfig(patch)
+  if (Object.prototype.hasOwnProperty.call(patch, 'llm_provider') && patch.llm_provider) {
+    settings.provider = patch.llm_provider
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'llm_model')) {
+    settings.model = patch.llm_model || ''
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'llm_api_key') && patch.llm_api_key) {
+    settings.apiKey = patch.llm_api_key
+  }
 }
 
 const resetRuntimeConfig = async () => {

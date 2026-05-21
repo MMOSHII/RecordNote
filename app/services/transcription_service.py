@@ -12,6 +12,7 @@ from fastapi import BackgroundTasks, HTTPException, UploadFile
 
 from app.core.config import RuntimeConfigService
 from app.services.manifest_service import ManifestService
+from app.services.stt_provider_manager import STTProviderManager
 from app.services.transcription_pipeline import TranscriptionPipelineService
 from app.services.webhook_service import WebhookService
 from app.utils.file_utils import now_iso
@@ -26,11 +27,13 @@ class TranscriptionService:
         config_service: RuntimeConfigService,
         manifest_service: ManifestService,
         webhook_service: WebhookService,
+        stt_provider_manager: STTProviderManager,
         logger: logging.Logger,
     ) -> None:
         self._config_service = config_service
         self._manifest_service = manifest_service
         self._webhook_service = webhook_service
+        self._stt_provider_manager = stt_provider_manager
         self._logger = logger
         self._pipeline_service = TranscriptionPipelineService(
             safe_join=safe_join,
@@ -45,11 +48,11 @@ class TranscriptionService:
     def pipeline_service(self) -> TranscriptionPipelineService:
         return self._pipeline_service
 
-    @staticmethod
-    def _diarize_and_transcribe(audio_path: str, json_path: str, lang: Optional[str] = None) -> None:
-        from utils import diarize_and_transcribe
+    def _diarize_and_transcribe(self, audio_path: str, json_path: str, lang: Optional[str] = None) -> Dict[str, Any]:
+        return self._stt_provider_manager.transcribe(audio_path=audio_path, json_path=json_path, lang=lang)
 
-        diarize_and_transcribe(audio_path, json_path, lang=lang)
+    def _run_stt(self, audio_path: str, json_path: str, lang: Optional[str] = None) -> Dict[str, Any]:
+        return self._stt_provider_manager.transcribe(audio_path=audio_path, json_path=json_path, lang=lang)
 
     @staticmethod
     def _json_to_txt(json_path: str, txt_path: str) -> None:
@@ -103,6 +106,7 @@ class TranscriptionService:
             safe_stem=safe_stem,
             audio_for_transcription=prepared.audio_for_transcription,
             transcribe_lang=transcribe_lang,
+            run_stt=self._run_stt,
         )
         elapsed: Dict[str, float] = {
             "convert_seconds": prepared.convert_seconds,
@@ -169,7 +173,7 @@ class TranscriptionService:
             shutil.copy2(txt_path, txt_backup)
         try:
             start = time.monotonic()
-            self._diarize_and_transcribe(audio_path, json_path, lang=transcribe_lang)
+            self._run_stt(audio_path, json_path, lang=transcribe_lang)
             self._json_to_txt(json_path, txt_path)
             elapsed_sec = round(time.monotonic() - start, 2)
         except Exception:

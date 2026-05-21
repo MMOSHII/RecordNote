@@ -17,6 +17,7 @@ from app.core.dependencies import get_config_service, get_rate_limiter
 from app.core.llm_errors import LLMProviderError, llm_provider_error_to_response
 from app.core.logging import configure_logging, request_tracing_middleware
 from app.core.security_exceptions import SecurityValidationError
+from app.core.stt_errors import STTProviderError, stt_provider_error_to_response
 
 _CONFIG_SERVICE = get_config_service()
 _RATE_LIMITER = get_rate_limiter()
@@ -61,6 +62,11 @@ async def handle_llm_provider_error(_: Request, exc: LLMProviderError):
 @app.exception_handler(SecurityValidationError)
 async def handle_security_validation_error(_: Request, exc: SecurityValidationError):
     return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+
+@app.exception_handler(STTProviderError)
+async def handle_stt_provider_error(_: Request, exc: STTProviderError):
+    return stt_provider_error_to_response(exc)
 
 
 app.add_middleware(

@@ -36,6 +36,14 @@ def _safe_model_dump(settings: AppSettings) -> Dict[str, Any]:
     data["config_admin_token"] = "***"
     data["webhook_secret"] = "***" if data.get("webhook_secret") else ""
     data["api_tokens"] = "[configured]" if data.get("api_tokens") else ""
+    data["llm_api_key_configured"] = bool(data.get("llm_api_key"))
+    data["llm_api_key"] = "***" if data.get("llm_api_key") else ""
+    providers = data.get("stt_providers") or {}
+    for provider_name, provider_cfg in providers.items():
+        has_key = bool(provider_cfg.get("api_key")) or bool(provider_cfg.get("api_key_env"))
+        providers[provider_name]["api_key"] = "***" if has_key else ""
+        providers[provider_name]["api_key_configured"] = has_key
+    data["stt_providers"] = providers
     return data
 
 
@@ -89,4 +97,3 @@ async def reset_runtime_config(
     config_service.require_admin_token(runtime.snapshot().config_admin_token, token)
     updated = config_service.reset_config()
     return {"message": "Configuration reset", "config": _safe_model_dump(updated)}
-

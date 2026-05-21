@@ -75,18 +75,24 @@ class TranscriptionPipelineService:
         safe_stem: str,
         audio_for_transcription: str,
         transcribe_lang: Optional[str],
+        run_stt: Optional[Callable[[str, str, Optional[str]], Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         json_name = self._safe_join(job_dir, f"{safe_stem}.json")
         txt_name = self._safe_join(job_dir, f"{safe_stem}.txt")
         self._logger.info("Starting transcription", extra={"file_name": safe_stem})
         t_transcribe = time.monotonic()
-        self._diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
+        if run_stt is not None:
+            provider_meta = run_stt(audio_for_transcription, json_name, transcribe_lang)
+        else:
+            legacy_result = self._diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
+            provider_meta = legacy_result if isinstance(legacy_result, dict) else {}
         self._json_to_txt(json_name, txt_name)
         transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
         return {
             "json_name": json_name,
             "txt_name": txt_name,
             "transcribe_seconds": transcribe_seconds,
+            "provider_meta": provider_meta,
         }
 
     def build_manifest_payload(
@@ -120,6 +126,8 @@ class TranscriptionPipelineService:
             "audio_processing": {
                 "noise_reduction_applied": prepared.noise_reduction_applied,
                 "transcription_source": os.path.basename(prepared.audio_for_transcription),
+                "provider": transcript_paths.get("provider_meta", {}).get("provider"),
+                "fallback_used": bool(transcript_paths.get("provider_meta", {}).get("fallback_used")),
             },
             "elapsed": elapsed,
         }
