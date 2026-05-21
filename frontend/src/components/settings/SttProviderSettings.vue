@@ -40,6 +40,15 @@
       </div>
 
       <label class="text-xs text-slate-600 space-y-1 block">
+        <span>Predefined model</span>
+        <select v-model="selected.model" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm">
+          <option value="">Custom / empty</option>
+          <option v-for="model in activePredefinedModels" :key="model" :value="model">
+            {{ model }}
+          </option>
+        </select>
+      </label>
+      <label class="text-xs text-slate-600 space-y-1 block">
         <span>Model</span>
         <input v-model="selected.model" type="text" class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm" />
       </label>
@@ -131,6 +140,16 @@ const selected = computed({
     local.providers[local.active_provider] = value
   }
 })
+
+const PREDEFINED_MODELS = {
+  faster_whisper: ['tiny', 'base', 'small', 'medium', 'large-v3'],
+  whisper_cpp: ['tiny', 'base', 'small', 'medium', 'large-v3'],
+  local_transformer: ['openai/whisper-tiny', 'openai/whisper-base', 'openai/whisper-small', 'openai/whisper-medium', 'openai/whisper-large-v3'],
+  openai: ['gpt-4o-mini-transcribe', 'gpt-4o-transcribe', 'whisper-1'],
+  google: ['latest_long', 'latest_short', 'chirp_2']
+}
+
+const activePredefinedModels = computed(() => PREDEFINED_MODELS[local.active_provider] || [])
 
 const save = async () => {
   await store.save({
