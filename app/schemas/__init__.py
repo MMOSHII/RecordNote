@@ -1,5 +1,6 @@
 from app.schemas.auth import (
     ChangePasswordRequest,
+    DeleteAccountRequest,
     ForgotPasswordRequest,
     LoginRequest,
     RefreshRequest,
@@ -36,6 +37,7 @@ from app.schemas.stt_provider_schema import (
 
 __all__ = [
     "ChangePasswordRequest",
+    "DeleteAccountRequest",
     "ForgotPasswordRequest",
     "LoginRequest",
     "RefreshRequest",

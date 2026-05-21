@@ -58,6 +58,13 @@
       </div>
     </div>
 
+    <div
+      v-if="store.state.processingLock?.locked && !pipeline.isProcessing"
+      class="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-amber-800 text-sm font-semibold"
+    >
+      Another heavy task is running ({{ store.state.processingLock?.job_type || 'processing' }}). Actions are temporarily disabled.
+    </div>
+
     <!-- Error Banner -->
     <div
       v-if="pipeline.lastError"
@@ -738,7 +745,7 @@ const formatTimestamp = (ts) => {
 const canStartPipeline = computed(() =>
   inputMode.value === 'upload' ? !!selectedFile.value : !!audioBlob.value
 )
-const isPipelineLocked = computed(() => pipeline.isProcessing)
+const isPipelineLocked = computed(() => pipeline.isProcessing || store.state.processingLock?.locked)
 
 const beginProcessingLock = () => {
   pipeline.isProcessing = true

@@ -98,6 +98,10 @@ class AppSettings(BaseModel):
     stt_retry_backoff_seconds: float = 0.2
     stt_request_timeout_seconds: int = 600
     stt_providers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    performance_device_tier: str = "mid"
+    performance_auto_tier: bool = True
+    upload_chunk_size_mb: int = 2
+    processing_quality: str = "balanced"
 
     log_level: str = "INFO"
     log_json: bool = True
@@ -175,7 +179,7 @@ class RuntimeConfigService:
 
 def _load_from_env() -> AppSettings:
     try:
-        return AppSettings(
+        settings = AppSettings(
             app_env=(os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development").strip().lower(),
             base_dir=os.getenv("BASE_DIR", "Data"),
             google_client_id=os.getenv("GOOGLE_CLIENT_ID"),
@@ -240,6 +244,10 @@ def _load_from_env() -> AppSettings:
             stt_retry_backoff_seconds=float(os.getenv("STT_RETRY_BACKOFF_SECONDS", "0.2")),
             stt_request_timeout_seconds=int(os.getenv("STT_REQUEST_TIMEOUT_SECONDS", "600")),
             stt_providers=_default_stt_provider_configs(),
+            performance_device_tier=os.getenv("PERFORMANCE_DEVICE_TIER", "mid"),
+            performance_auto_tier=_parse_bool("PERFORMANCE_AUTO_TIER", True),
+            upload_chunk_size_mb=int(os.getenv("UPLOAD_CHUNK_SIZE_MB", "2")),
+            processing_quality=os.getenv("PROCESSING_QUALITY", "balanced"),
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             log_json=_parse_bool("LOG_JSON", True),
             log_file_path=os.getenv("LOG_FILE_PATH", "logs/recordnote.log"),
@@ -258,6 +266,7 @@ def _load_from_env() -> AppSettings:
                 translate_min_sec=float(os.getenv("ESTIMATE_TRANSLATE_MIN", "3")),
             ),
         )
+        return _apply_performance_tier(settings)
     except ValidationError as exc:
         raise RuntimeError(f"Invalid configuration: {exc}") from exc
 
@@ -353,3 +362,49 @@ def _default_stt_provider_configs() -> Dict[str, Dict[str, Any]]:
             "concurrency_limit": int(os.getenv("STT_PROVIDER_GOOGLE_CONCURRENCY_LIMIT", "4")),
         },
     }
+
+
+def _detected_device_tier() -> str:
+    cpu_count = os.cpu_count() or 2
+    if cpu_count <= 2:
+        return "low"
+    if cpu_count <= 4:
+        return "mid_low"
+    if cpu_count <= 8:
+        return "mid"
+    if cpu_count <= 12:
+        return "mid_high"
+    return "high"
+
+
+def _apply_performance_tier(settings: AppSettings) -> AppSettings:
+    tier = (settings.performance_device_tier or "mid").strip().lower()
+    if settings.performance_auto_tier:
+        tier = _detected_device_tier()
+    profiles = {
+        "low": {"workers": 1, "queue": 8, "stage": 1, "chunk_mb": 1, "quality": "fast"},
+        "mid_low": {"workers": 1, "queue": 16, "stage": 1, "chunk_mb": 2, "quality": "balanced_low"},
+        "mid": {"workers": 1, "queue": 32, "stage": 2, "chunk_mb": 2, "quality": "balanced"},
+        "mid_high": {"workers": 2, "queue": 48, "stage": 3, "chunk_mb": 4, "quality": "balanced_high"},
+        "high": {"workers": 3, "queue": 64, "stage": 4, "chunk_mb": 8, "quality": "high"},
+    }
+    profile = profiles.get(tier, profiles["mid"])
+    settings.performance_device_tier = tier
+    settings.pipeline_worker_count = max(1, int(profile["workers"]))
+    settings.pipeline_queue_maxsize = max(1, int(profile["queue"]))
+    settings.pipeline_stage_max_concurrency = max(1, int(profile["stage"]))
+    settings.upload_chunk_size_mb = max(1, int(profile["chunk_mb"]))
+    settings.processing_quality = str(profile["quality"])
+
+    if tier == "low":
+        for name in ("faster_whisper", "whisper_cpp", "local_transformer"):
+            if name in settings.stt_providers:
+                settings.stt_providers[name]["enabled"] = False
+    elif tier == "mid_low":
+        if "faster_whisper" in settings.stt_providers:
+            settings.stt_providers["faster_whisper"]["model"] = "base"
+            settings.stt_providers["faster_whisper"]["concurrency_limit"] = 1
+    elif tier in {"mid_high", "high"}:
+        if "faster_whisper" in settings.stt_providers:
+            settings.stt_providers["faster_whisper"]["concurrency_limit"] = 2 if tier == "mid_high" else 4
+    return settings

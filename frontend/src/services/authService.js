@@ -177,6 +177,21 @@ export async function changePassword(currentPassword, newPassword) {
   })
 }
 
+export async function deleteAccount(password) {
+  const store = useAppStore()
+  const url = `${store.getBaseUrl()}/api/v1/auth/delete-account`
+  await requestJson(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Authorization: `Bearer ${store.state.token}`
+    },
+    body: JSON.stringify({ password }),
+    timeoutMs: 15000
+  })
+}
+
 /**
  * Update profile fields for the currently authenticated basic-auth user.
  * Supports email and username updates.
@@ -231,4 +246,29 @@ export async function refreshAccessToken() {
   store.state.token = newToken
   store.state.refreshToken = data.refresh_token || ''
   store.state.tokenExpiresAt = data.expires_in ? Date.now() + data.expires_in * 1000 : 0
+}
+
+export async function validateRuntimeCapabilities() {
+  const store = useAppStore()
+  const url = `${store.getBaseUrl()}/api/v1/capabilities/validate`
+  const data = await requestJson(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Authorization: store.state.token ? `Bearer ${store.state.token}` : undefined
+    },
+    timeoutMs: 10000
+  })
+  store.state.capabilities.ready = Boolean(data?.ready)
+  store.state.capabilities.checkedAt = Date.now()
+  store.state.capabilities.error = data?.ready ? '' : (data?.checks || []).filter(c => !c.ok).map(c => c.message).join(' ')
+  store.state.capabilities.checks = Array.isArray(data?.checks) ? data.checks : []
+  store.state.capabilities.deviceProfile = data?.device_profile || null
+  if (data?.processing_lock) {
+    store.state.processingLock = {
+      locked: Boolean(data.processing_lock.locked),
+      job_type: data.processing_lock.job_type || null
+    }
+  }
+  return data
 }

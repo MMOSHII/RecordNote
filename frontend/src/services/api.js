@@ -418,6 +418,17 @@ export async function createShareLink(folderName, options = {}) {
   }, 'Share creation failed', options)
 }
 
+export async function getProcessingLockStatus(options = {}) {
+  return requestJson(`${store.getBaseUrl()}/api/v1/processing-lock/status`, {
+    method: 'GET',
+    headers: buildAuthHeaders(),
+    errorLabel: 'Processing lock status failed',
+    timeoutMs: options.timeoutMs ?? 8000,
+    retries: options.retries ?? 0,
+    signal: options.signal
+  })
+}
+
 export async function revokeShareLink(shareId, options = {}) {
   return requestJson(`${store.getBaseUrl()}/api/v1/share/${encodeURIComponent(shareId)}`, {
     method: 'DELETE',

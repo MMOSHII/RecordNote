@@ -15,6 +15,7 @@ from app.services.ai_pipeline_orchestrator_service import AIPipelineOrchestrator
 from app.services.auth_service import AuthService, ModularAuthService
 from app.services.chatbot_repository import ChatbotRepository
 from app.services.chatbot_service import ChatbotService
+from app.services.capability_validation_service import CapabilityValidationService
 from app.services.chat_service import ChatService
 from app.services.context_builder_service import ContextBuilderService
 from app.services.conversation_memory_service import ConversationMemoryService
@@ -24,9 +25,11 @@ from app.services.flashcard_service import FlashcardService
 from app.services.google_auth_service import GoogleAuthService
 from app.services.history_service import HistoryService
 from app.services.manifest_service import ManifestService
+from app.services.model_registry_service import ModelRegistryService
 from app.services.ollama_runtime_service import OllamaRuntimeService
 from app.services.password_service import PasswordService
 from app.services.rename_service import RenameService
+from app.services.processing_lock_service import ProcessingLockService
 from app.services.session_service import SessionService
 from app.services.share_repository import ShareRepository
 from app.services.share_service import ShareService
@@ -80,6 +83,14 @@ _history_service = HistoryService(
 _share_repository = ShareRepository(config_service=_config_service, manifest_service=_manifest_service)
 _share_service = ShareService(config_service=_config_service, share_repository=_share_repository, rename_service=_rename_service)
 _ollama_runtime_service = OllamaRuntimeService(config_service=_config_service)
+_processing_lock_service = ProcessingLockService()
+_model_registry_service = ModelRegistryService()
+_capability_validation_service = CapabilityValidationService(
+    config_service=_config_service,
+    stt_provider_manager=_stt_provider_manager,
+    model_registry_service=_model_registry_service,
+    processing_lock_service=_processing_lock_service,
+)
 _ai_inference_manager = AIInferenceManager(ollama_runtime_service=_ollama_runtime_service)
 _ai_pipeline_orchestrator_service = AIPipelineOrchestratorService(
     config_service=_config_service,
@@ -136,6 +147,7 @@ _modular_auth_service = ModularAuthService(
     username_change_cooldown_days=_settings.username_change_cooldown_days,
     max_failed_logins=_settings.auth_max_failed_logins,
     lockout_minutes=_settings.auth_lockout_minutes,
+    base_dir=_settings.base_dir,
 )
 _user_auth_service = UserAuthService(_modular_auth_service)
 
@@ -218,3 +230,15 @@ def get_ollama_runtime_service() -> OllamaRuntimeService:
 
 def get_ai_pipeline_orchestrator_service() -> AIPipelineOrchestratorService:
     return _ai_pipeline_orchestrator_service
+
+
+def get_processing_lock_service() -> ProcessingLockService:
+    return _processing_lock_service
+
+
+def get_model_registry_service() -> ModelRegistryService:
+    return _model_registry_service
+
+
+def get_capability_validation_service() -> CapabilityValidationService:
+    return _capability_validation_service

@@ -203,19 +203,21 @@
 
 <script setup>
 import { ref, onMounted, watch, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../stores/appStore'
 import {
   isCapacitorNative,
   signInWithGoogleNative,
   loginBasic,
-  loginWithApiToken
+  loginWithApiToken,
+  validateRuntimeCapabilities
 } from '../services/authService'
 import { env } from '../config/env'
 import { useI18n } from '../i18n/index.js'
 import TermsConditionsModal from '../components/TermsConditionsModal.vue'
 
 const router = useRouter()
+const route = useRoute()
 const { state } = useAppStore()
 const { t } = useI18n()
 const errorMsg = ref('')
@@ -237,7 +239,8 @@ const isNative = isCapacitorNative()
 // Google OAuth – web GIS flow
 // ---------------------------------------------------------------------------
 const handleCredentialResponse = (response) => {
-  try {
+  ;(async () => {
+    try {
     state.token = response.credential
     const parts = response.credential.split('.')
     if (parts.length === 3) {
@@ -249,11 +252,20 @@ const handleCredentialResponse = (response) => {
       }
     }
     state.authMethod = 'oauth'
-    router.push('/')
-  } catch (e) {
-    errorMsg.value = 'Failed to process login response. Please try again.'
-    console.error('Login error:', e)
-  }
+      const capability = await validateRuntimeCapabilities()
+      if (!capability?.ready) {
+        errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+        state.token = ''
+        state.user = null
+        state.authMethod = ''
+        return
+      }
+      router.push('/')
+    } catch (e) {
+      errorMsg.value = 'Failed to process login response. Please try again.'
+      console.error('Login error:', e)
+    }
+  })()
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +276,14 @@ const handleNativeGoogleSignIn = async () => {
   errorMsg.value = ''
   try {
     await signInWithGoogleNative()
+    const capability = await validateRuntimeCapabilities()
+    if (!capability?.ready) {
+      errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+      state.token = ''
+      state.user = null
+      state.authMethod = ''
+      return
+    }
     router.push('/')
   } catch (e) {
     errorMsg.value = e.message || t('login.googleFailed')
@@ -281,6 +301,14 @@ const handleBasicLogin = async () => {
   errorMsg.value = ''
   try {
     await loginBasic(identifier.value, password.value)
+    const capability = await validateRuntimeCapabilities()
+    if (!capability?.ready) {
+      errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+      state.token = ''
+      state.user = null
+      state.authMethod = ''
+      return
+    }
     router.push('/')
   } catch (e) {
     errorMsg.value = e.message || t('login.basicFailed')
@@ -298,6 +326,14 @@ const handleApiTokenLogin = async () => {
   try {
     state.settings.apiUrl = apiUrl.value.trim()
     loginWithApiToken(apiToken.value, apiDisplayName.value, apiEmail.value)
+    const capability = await validateRuntimeCapabilities()
+    if (!capability?.ready) {
+      errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+      state.token = ''
+      state.user = null
+      state.authMethod = ''
+      return
+    }
     router.push('/')
   } catch (e) {
     errorMsg.value = e.message || t('login.apiTokenInvalid')
@@ -331,6 +367,11 @@ watch(tab, async (newTab) => {
 })
 
 onMounted(() => {
+  if (state.capabilities?.error && !errorMsg.value) {
+    errorMsg.value = state.capabilities.error
+  } else if (route.query?.capability_error) {
+    errorMsg.value = String(route.query.capability_error)
+  }
   if (isNative) return  // native path — no GIS needed
 
   if (!GOOGLE_CLIENT_ID) {

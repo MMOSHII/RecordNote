@@ -29,3 +29,6 @@ class UserAuthService:
 
     async def update_profile(self, authorization: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         return await self._auth.update_profile(authorization, payload)
+
+    async def delete_account(self, authorization: str, password: str) -> Dict[str, str]:
+        return await self._auth.delete_account(authorization, password)

@@ -74,6 +74,7 @@ async def auth_fixture(tmp_path: Path):
         username_change_cooldown_days=30,
         max_failed_logins=5,
         lockout_minutes=15,
+        base_dir=str(tmp_path / "Data"),
     )
     user_auth_service = UserAuthService(modular_auth)
 

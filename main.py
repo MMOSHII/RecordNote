@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 import auth
-from app.api.dependencies import get_auth_service
+from app.api.dependencies import get_auth_service, get_model_registry_service
 from app.api.routes import ALL_ROUTERS
 from app.core.cors import build_cors_config
 from app.core.dependencies import get_config_service, get_rate_limiter
@@ -41,6 +41,14 @@ async def lifespan(_: FastAPI):
     token_count = auth_service.configured_api_token_count()
     if token_count:
         print(f"[INFO] {token_count} static API token(s) configured.", flush=True)
+    model_registry = get_model_registry_service()
+    missing_local_models = [check for check in model_registry.validate_local_models(settings) if not check.get("ok")]
+    if missing_local_models:
+        warnings.warn(
+            "Some local model paths are not available: "
+            + ", ".join(f"{item.get('name')} ({item.get('path')})" for item in missing_local_models),
+            stacklevel=1,
+        )
     yield
 
 

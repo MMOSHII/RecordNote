@@ -1,5 +1,6 @@
 from app.api.config_routes import router as config_router
 from app.api.routes.auth_routes import router as auth_router
+from app.api.routes.capability_routes import router as capability_router
 from app.api.routes.chatbot_routes import router as chatbot_router
 from app.api.routes.chat_routes import router as chat_router
 from app.api.routes.flashcard_routes import router as flashcard_router
@@ -17,6 +18,7 @@ ALL_ROUTERS = [
     config_router,
     stt_provider_router,
     auth_router,
+    capability_router,
     transcription_router,
     upload_router,
     translation_router,
