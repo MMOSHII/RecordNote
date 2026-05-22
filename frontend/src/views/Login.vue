@@ -190,17 +190,6 @@
         </button>
       </div>
 
-      <div
-        v-if="waitingBackend"
-        class="bg-blue-50 border border-blue-200 text-blue-700 text-sm rounded-xl p-3 mt-4 flex items-center gap-2"
-      >
-        <svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-        </svg>
-        <span>{{ waitingMsg || 'Backend is preparing...' }}</span>
-      </div>
-
       <!-- Error message -->
       <div v-if="errorMsg" class="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl p-3 mt-4">
         {{ errorMsg }}
@@ -210,6 +199,29 @@
     </div>
     <TermsConditionsModal v-model="termsOpen" />
   </div>
+
+  <!-- Backend readiness popup -->
+  <teleport to="body">
+    <div
+      v-if="waitingBackend"
+      class="fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-live="polite"
+      aria-label="Backend is preparing"
+    >
+      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 p-8 w-full max-w-sm flex flex-col items-center gap-5 text-center">
+        <svg class="w-12 h-12 text-indigo-500 animate-spin" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+        </svg>
+        <div>
+          <p class="text-base font-bold text-slate-800">Backend is preparing…</p>
+          <p class="text-sm text-slate-500 mt-1">{{ waitingMsg || 'Please wait while the server starts up.' }}</p>
+        </div>
+      </div>
+    </div>
+  </teleport>
 </template>
 
 <script setup>
