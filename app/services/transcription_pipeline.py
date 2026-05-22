@@ -28,6 +28,7 @@ class TranscriptionPipelineService:
         apply_noise_reduction: Callable[[str, str], bool],
         diarize_and_transcribe: Callable[..., None],
         json_to_txt: Callable[[str, str], None],
+        json_to_srt: Callable[[str, str], None],
         logger: Any,
     ) -> None:
         self._safe_join = safe_join
@@ -35,6 +36,7 @@ class TranscriptionPipelineService:
         self._apply_noise_reduction = apply_noise_reduction
         self._diarize_and_transcribe = diarize_and_transcribe
         self._json_to_txt = json_to_txt
+        self._json_to_srt = json_to_srt
         self._logger = logger
 
     @staticmethod
@@ -47,7 +49,12 @@ class TranscriptionPipelineService:
         t_convert = time.monotonic()
         wav_name = f"{safe_stem}.wav"
         wav_path = self._safe_join(job_dir, wav_name)
-        ffmpeg.input(tmp_path).output(wav_path, ac=1, ar=16000).run(
+        ffmpeg.input(tmp_path).output(
+            wav_path,
+            ac=1,
+            ar=16000,
+            af="loudnorm=I=-16:LRA=11:TP=-1.5",
+        ).run(
             overwrite_output=True, quiet=True
         )
         os.remove(tmp_path)
@@ -79,6 +86,7 @@ class TranscriptionPipelineService:
     ) -> Dict[str, Any]:
         json_name = self._safe_join(job_dir, f"{safe_stem}.json")
         txt_name = self._safe_join(job_dir, f"{safe_stem}.txt")
+        srt_name = self._safe_join(job_dir, f"{safe_stem}.srt")
         self._logger.info("Starting transcription", extra={"file_name": safe_stem})
         t_transcribe = time.monotonic()
         if run_stt is not None:
@@ -87,10 +95,12 @@ class TranscriptionPipelineService:
             legacy_result = self._diarize_and_transcribe(audio_for_transcription, json_name, lang=transcribe_lang)
             provider_meta = legacy_result if isinstance(legacy_result, dict) else {}
         self._json_to_txt(json_name, txt_name)
+        self._json_to_srt(json_name, srt_name)
         transcribe_seconds = round(time.monotonic() - t_transcribe, 2)
         return {
             "json_name": json_name,
             "txt_name": txt_name,
+            "srt_name": srt_name,
             "transcribe_seconds": transcribe_seconds,
             "provider_meta": provider_meta,
         }
@@ -122,9 +132,11 @@ class TranscriptionPipelineService:
                 "audio_denoised": prepared.denoised_wav_name if prepared.noise_reduction_applied else None,
                 "transcript_txt": os.path.basename(transcript_paths["txt_name"]),
                 "transcript_json": os.path.basename(transcript_paths["json_name"]),
+                "transcript_srt": os.path.basename(transcript_paths["srt_name"]),
             },
             "audio_processing": {
                 "noise_reduction_applied": prepared.noise_reduction_applied,
+                "normalization_applied": True,
                 "transcription_source": os.path.basename(prepared.audio_for_transcription),
                 "provider": transcript_paths.get("provider_meta", {}).get("provider"),
                 "fallback_used": bool(transcript_paths.get("provider_meta", {}).get("fallback_used")),

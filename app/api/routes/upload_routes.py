@@ -6,9 +6,10 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, Upl
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.api.dependencies import get_auth_service, get_upload_service
+from app.api.dependencies import get_auth_service, get_processing_lock_service, get_upload_service
 from app.schemas import ChunkedUploadCompleteRequest, ChunkedUploadInitRequest
 from app.services.auth_service import AuthService
+from app.services.processing_lock_service import ProcessingLockService
 from app.services.upload_service import UploadService
 
 router = APIRouter(prefix="/api/v1/upload", tags=["upload"])
@@ -67,14 +68,19 @@ async def upload_complete(
     background_tasks: BackgroundTasks,
     auth_service: AuthService = Depends(get_auth_service),
     service: UploadService = Depends(get_upload_service),
+    processing_lock: ProcessingLockService = Depends(get_processing_lock_service),
 ):
     user_id = auth_service.resolve_user(req.google_token)
-    result = await run_in_threadpool(
-        service.complete,
+    result = await processing_lock.run_with_lock(
         user_id=user_id,
-        upload_id=req.upload_id,
-        transcribe_lang=req.transcribe_lang,
-        webhook_url=req.webhook_url,
-        background_tasks=background_tasks,
+        job_type="transcribe",
+        operation=lambda: run_in_threadpool(
+            service.complete,
+            user_id=user_id,
+            upload_id=req.upload_id,
+            transcribe_lang=req.transcribe_lang,
+            webhook_url=req.webhook_url,
+            background_tasks=background_tasks,
+        ),
     )
     return JSONResponse(status_code=200, content=result)

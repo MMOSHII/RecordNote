@@ -6,7 +6,13 @@ from fastapi import APIRouter, Body, Depends, Header, Request
 from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_user_auth_service
-from app.schemas import ChangePasswordRequest, ForgotPasswordRequest, RefreshRequest, ResetPasswordRequest
+from app.schemas import (
+    ChangePasswordRequest,
+    DeleteAccountRequest,
+    ForgotPasswordRequest,
+    RefreshRequest,
+    ResetPasswordRequest,
+)
 from app.services.user_auth_service import UserAuthService
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -88,3 +94,12 @@ async def update_profile(
     service: UserAuthService = Depends(get_user_auth_service),
 ):
     return JSONResponse(status_code=200, content=await service.update_profile(authorization or "", req))
+
+
+@router.post("/delete-account", status_code=200)
+async def delete_account(
+    req: DeleteAccountRequest,
+    authorization: Optional[str] = Header(None),
+    service: UserAuthService = Depends(get_user_auth_service),
+):
+    return JSONResponse(status_code=200, content=await service.delete_account(authorization or "", req.password))

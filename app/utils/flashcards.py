@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.prompts.flashcards.prompt_builder import FlashcardPromptBuilder
-from utils.summarize_conv import LLMProvider
+from app.utils.summarize_conv import LLMProvider
 
 
 # =============================

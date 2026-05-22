@@ -46,9 +46,20 @@ const state = reactive({
     currentSubStep: savedState.pipeline?.currentSubStep || '',
     startedAt: savedState.pipeline?.startedAt || null,
     completedAt: savedState.pipeline?.completedAt || null,
-    stageTimings: savedState.pipeline?.stageTimings && typeof savedState.pipeline.stageTimings === 'object'
+      stageTimings: savedState.pipeline?.stageTimings && typeof savedState.pipeline.stageTimings === 'object'
       ? savedState.pipeline.stageTimings
       : {}
+  },
+  capabilities: {
+    ready: Boolean(savedState.capabilities?.ready),
+    checkedAt: savedState.capabilities?.checkedAt || 0,
+    error: savedState.capabilities?.error || '',
+    checks: Array.isArray(savedState.capabilities?.checks) ? savedState.capabilities.checks : [],
+    deviceProfile: savedState.capabilities?.deviceProfile || null
+  },
+  processingLock: {
+    locked: Boolean(savedState.processingLock?.locked),
+    job_type: savedState.processingLock?.job_type || null
   }
 })
 
@@ -88,6 +99,17 @@ const logout = () => {
     startedAt: null,
     completedAt: null,
     stageTimings: {}
+  }
+  state.capabilities = {
+    ready: false,
+    checkedAt: 0,
+    error: '',
+    checks: [],
+    deviceProfile: null
+  }
+  state.processingLock = {
+    locked: false,
+    job_type: null
   }
 }
 

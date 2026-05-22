@@ -149,3 +149,7 @@ class UserRepository:
         if not row:
             raise HTTPException(status_code=404, detail="User not found.")
         return dict(row)
+
+    async def delete_by_id(self, user_id: str) -> None:
+        async with self._db.connect() as conn:
+            await conn.execute("DELETE FROM users WHERE id = ?", (user_id,))

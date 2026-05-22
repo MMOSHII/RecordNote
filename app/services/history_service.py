@@ -60,7 +60,7 @@ class HistoryService:
 
     @staticmethod
     def _detect_dominant_language(json_path: str):
-        from utils import detect_dominant_language
+        from app.utils import detect_dominant_language
 
         return detect_dominant_language(json_path)
 

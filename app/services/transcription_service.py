@@ -41,6 +41,7 @@ class TranscriptionService:
             apply_noise_reduction=self._try_apply_noise_reduction,
             diarize_and_transcribe=self._diarize_and_transcribe,
             json_to_txt=self._json_to_txt,
+            json_to_srt=self._json_to_srt,
             logger=logger,
         )
 
@@ -56,9 +57,15 @@ class TranscriptionService:
 
     @staticmethod
     def _json_to_txt(json_path: str, txt_path: str) -> None:
-        from tools import json_to_txt
+        from app.tools import json_to_txt
 
         json_to_txt(json_path, txt_path)
+
+    @staticmethod
+    def _json_to_srt(json_path: str, srt_path: str) -> None:
+        from app.tools import json_to_srt
+
+        json_to_srt(json_path, srt_path)
 
     def _try_apply_noise_reduction(self, input_wav: str, output_wav: str) -> bool:
         settings = self._config_service.snapshot()
@@ -175,6 +182,7 @@ class TranscriptionService:
             start = time.monotonic()
             self._run_stt(audio_path, json_path, lang=transcribe_lang)
             self._json_to_txt(json_path, txt_path)
+            self._json_to_srt(json_path, safe_join(job_dir, f"{file_name}.srt"))
             elapsed_sec = round(time.monotonic() - start, 2)
         except Exception:
             if os.path.exists(json_backup):
@@ -226,8 +234,10 @@ class TranscriptionService:
 
             json.dump(transcript_data, handle, ensure_ascii=False, indent=2)
         self._json_to_txt(json_path, txt_path)
+        self._json_to_srt(json_path, safe_join(job_dir, f"{file_name}.srt"))
         files["transcript_json"] = os.path.basename(json_path)
         files["transcript_txt"] = os.path.basename(txt_path)
+        files["transcript_srt"] = f"{file_name}.srt"
         manifest.setdefault("status", {})["transcribe"] = "done"
         manifest["status"]["summarize"] = "pending"
         manifest["status"]["visualize"] = "pending"

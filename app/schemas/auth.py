@@ -58,3 +58,7 @@ class ChangePasswordRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str

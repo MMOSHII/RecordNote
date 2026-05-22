@@ -19,25 +19,25 @@ class TranslationService:
 
     @staticmethod
     def _resolve_flores200(value: str) -> str:
-        from utils.translate import resolve_flores200
+        from app.utils.translate import resolve_flores200
 
         return resolve_flores200(value)
 
     @staticmethod
     def _get_translator(ct2_model: Optional[str]):
-        from utils import get_translator
+        from app.utils import get_translator
 
         return get_translator(ct2_model)
 
     @staticmethod
     def _translate_json(src_json: str, dst_json: str, translator, source_language: str, target_language: str) -> None:
-        from utils import translate_json_transcript
+        from app.utils import translate_json_transcript
 
         translate_json_transcript(src_json, dst_json, translator, source_language, target_language)
 
     @staticmethod
     def _translate_txt(src_txt: str, dst_txt: str, translator, source_language: str, target_language: str) -> None:
-        from utils import translate_plain_text_file
+        from app.utils import translate_plain_text_file
 
         translate_plain_text_file(src_txt, dst_txt, translator, source_language, target_language)
 

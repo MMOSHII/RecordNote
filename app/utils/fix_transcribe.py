@@ -4,7 +4,7 @@ import argparse
 from typing import Any, Dict, List
 
 from app.prompts.transcription.prompt_builder import TranscriptionPromptBuilder
-from utils.summarize_conv import make_provider, LLMProvider
+from app.utils.summarize_conv import make_provider, LLMProvider
 
 # ── Default runtime settings ──────────────────────────────────────────────────
 # The provider and model can be overridden via CLI flags or environment variables.

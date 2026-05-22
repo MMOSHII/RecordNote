@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import shutil
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -95,6 +96,7 @@ class ModularAuthService:
         username_change_cooldown_days: int,
         max_failed_logins: int,
         lockout_minutes: int,
+        base_dir: str,
     ):
         self._users = users
         self._passwords = passwords
@@ -105,6 +107,7 @@ class ModularAuthService:
         self._username_change_cooldown_days = username_change_cooldown_days
         self._max_failed_logins = max_failed_logins
         self._lockout_minutes = lockout_minutes
+        self._base_dir = base_dir
 
     async def register(self, payload: Dict[str, Any], *, ip_address: str = "", user_agent: str = "") -> Dict[str, Any]:
         name = str(payload.get("name") or "").strip()
@@ -317,3 +320,25 @@ class ModularAuthService:
             },
             "username_updated_at": updated.get("username_updated_at"),
         }
+
+    async def delete_account(self, authorization: str, password: str) -> Dict[str, str]:
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        bearer_token = authorization[7:].strip()
+        user_id = self._tokens.verify_access_token(bearer_token)
+        user = await self._users.get_by_id(user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found.")
+
+        user_full = await self._users.get_by_email(user["email"])
+        if not user_full or not self._passwords.verify(password, user_full["hashed_password"]):
+            raise HTTPException(status_code=403, detail="Password confirmation failed.")
+
+        await self._sessions.revoke_all_user_sessions(user_id)
+        await self._users.delete_by_id(user_id)
+
+        user_dir = os.path.join(self._base_dir, os.path.basename(user_id.strip()))
+        if os.path.exists(user_dir):
+            shutil.rmtree(user_dir, ignore_errors=True)
+
+        return {"message": "Account deleted successfully. Please sign in again if needed."}
