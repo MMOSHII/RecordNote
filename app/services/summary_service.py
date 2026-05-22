@@ -19,31 +19,31 @@ class SummaryService:
 
     @staticmethod
     def _load_transcript(path: str) -> str:
-        from utils import load_transcript
+        from app.utils import load_transcript
 
         return load_transcript(path)
 
     @staticmethod
     def _make_provider(name: str, model: Optional[str], api_key: Optional[str]):
-        from utils import make_provider
+        from app.utils import make_provider
 
         return make_provider(name, model=model, api_key=api_key)
 
     @staticmethod
     def _summarize_pipeline(llm, transcript: str, language: str):
-        from utils import summarize_pipeline
+        from app.utils import summarize_pipeline
 
         return summarize_pipeline(llm, transcript, language=language)
 
     @staticmethod
     def _save_results(base: str, file_path: str, chunks, final_summary: str, json_summary) -> None:
-        from utils import save_results
+        from app.utils import save_results
 
         save_results(base, file_path, chunks, final_summary, json_summary)
 
     @staticmethod
     def _detect_dominant_language(json_path: str):
-        from utils import detect_dominant_language
+        from app.utils import detect_dominant_language
 
         return detect_dominant_language(json_path)
 

@@ -17,13 +17,13 @@ class AIInferenceManager:
 
     @staticmethod
     def _make_provider(name: str, model: Optional[str], api_key: Optional[str]):
-        from utils import make_provider
+        from app.utils import make_provider
 
         return make_provider(name, model=model, api_key=api_key)
 
     @staticmethod
     def _chat_with_transcript(llm, context: str, question: str, history, language: str) -> str:
-        from utils import chat_with_transcript
+        from app.utils import chat_with_transcript
 
         return chat_with_transcript(llm, context, question, history=history, language=language)
 

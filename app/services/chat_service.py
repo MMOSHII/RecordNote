@@ -23,25 +23,25 @@ class ChatService:
 
     @staticmethod
     def _make_provider(name: str, model: Optional[str], api_key: Optional[str]):
-        from utils import make_provider
+        from app.utils import make_provider
 
         return make_provider(name, model=model, api_key=api_key)
 
     @staticmethod
     def _build_timestamped_context(path: str) -> str:
-        from utils import build_timestamped_context
+        from app.utils import build_timestamped_context
 
         return build_timestamped_context(path)
 
     @staticmethod
     def _chat_with_transcript(llm, context: str, question: str, history, language: str) -> str:
-        from utils import chat_with_transcript
+        from app.utils import chat_with_transcript
 
         return chat_with_transcript(llm, context, question, history=history, language=language)
 
     @staticmethod
     def _detect_dominant_language(json_path: str):
-        from utils import detect_dominant_language
+        from app.utils import detect_dominant_language
 
         return detect_dominant_language(json_path)
 

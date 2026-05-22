@@ -338,7 +338,7 @@ def diarize(wav: np.ndarray, sr: int) -> List[Dict[str, Any]]:
 
 
 def diarize_and_transcribe(audio_path: str, out_json: str, *, lang: Optional[str] = TRANSCRIBE_LANG) -> None:
-    from utils import transcribe_wav_segment
+    from app.utils import transcribe_wav_segment
 
     ensure_dir(out_json)
 

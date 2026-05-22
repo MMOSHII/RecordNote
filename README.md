@@ -30,7 +30,7 @@
 | **Speaker diarization** | Identifies *who* spoke using Resemblyzer voice embeddings + agglomerative clustering. No fixed speaker count required. |
 | **AI noise reduction** | Applies highpass/lowpass bandpass filter + ffmpeg `afftdn` before transcription to reduce background noise. |
 | **LLM summarisation** | Chunk-and-summarise pipeline with 7 providers: Ollama, OpenAI, Claude, Gemini, Groq, and llama.cpp (GGUF). |
-| **Transcript correction** | LLM-powered context-aware ASR error correction (`utils/fix_transcribe.py`). |
+| **Transcript correction** | LLM-powered context-aware ASR error correction (`app/utils/fix_transcribe.py`). |
 | **Translation** | 200+ languages via [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M) (CTranslate2 int8, no API key needed). |
 | **Timeline visualisation** | Generates a horizontal speaker-timeline PNG chart via Matplotlib. |
 | **Export formats** | JSON (diarized + timestamped), plain TXT, SRT subtitles, HTML summary report. |
@@ -56,10 +56,9 @@ RecordNote/
 │   │   └── routes/              # Domain routers (auth/upload/transcribe/...)
 │   ├── services/                # Business logic per domain
 │   ├── core/                    # Config, logging, rate limit, constants, shared exceptions
-│   ├── utils/                   # Path/file/language/validation helpers
+│   ├── utils/                   # Shared helpers and model/runtime utilities
+│   ├── tools/                   # Conversion and visualization tooling
 │   └── schemas/                 # Pydantic request models
-├── utils/                       # Model/runtime utilities (transcribe/translate/LLM providers)
-├── tools/                       # Conversion and visualization tooling
 └── Data/                        # Runtime job artifacts
 ```
 
@@ -510,7 +509,7 @@ GET /api/v1/download/{folder_name}/{file_type}?google_token=TOKEN
 Improve ASR quality with context-aware LLM correction:
 
 ```bash
-python utils/fix_transcribe.py \
+python app/utils/fix_transcribe.py \
   --input  output/recording.json \
   --output output/recording-corrected.json \
   --provider ollama \
@@ -524,8 +523,8 @@ Provider and model default to `FIX_TRANSCRIBE_PROVIDER` / `FIX_TRANSCRIBE_MODEL`
 ### Transcript Summarisation (standalone)
 
 ```bash
-python utils/summarize_conv.py transcript.txt --provider ollama --model qwen3:8b
-python utils/summarize_conv.py transcript.txt --provider openai --save
+python app/utils/summarize_conv.py transcript.txt --provider ollama --model qwen3:8b
+python app/utils/summarize_conv.py transcript.txt --provider openai --save
 ```
 
 ---
@@ -533,7 +532,7 @@ python utils/summarize_conv.py transcript.txt --provider openai --save
 ### YouTube Audio Download
 
 ```bash
-python tools/fetch_youtube_mp3.py
+python app/tools/fetch_youtube_mp3.py
 # Prompts for a YouTube URL and downloads as WAV
 ```
 
@@ -542,7 +541,7 @@ python tools/fetch_youtube_mp3.py
 ### Convert JSON Transcript → SRT Subtitles
 
 ```bash
-python tools/json2srt.py
+python app/tools/json2srt.py
 # Reads output/tester.json, writes output/tester.srt
 ```
 
@@ -551,7 +550,7 @@ python tools/json2srt.py
 ### Generate Speaker Timeline (standalone)
 
 ```bash
-python tools/visualized_diarization.py \
+python app/tools/visualized_diarization.py \
   -i output/recording.json \
   -o output/timeline.png \
   -s "Alice" "Bob"
@@ -591,7 +590,7 @@ Contributions are welcome!
 - Python 3.10+ type hints throughout.
 - Lazy imports for heavy dependencies (model libraries are only imported when actually used).
 - All filesystem operations go through `_safe_join` / `_sanitize_name` to prevent path traversal.
-- New LLM providers should be added to the `PROVIDERS` registry in `utils/summarize_conv.py`.
+- New LLM providers should be added to the `PROVIDERS` registry in `app/utils/summarize_conv.py`.
 - Secrets must never be committed — always use environment variables.
 
 ---

@@ -18,19 +18,19 @@ class VisualizationService:
 
     @staticmethod
     def _load_transcript_visualize(json_path: str):
-        from tools import load_transcript_vizualize
+        from app.tools import load_transcript_vizualize
 
         return load_transcript_vizualize(json_path)
 
     @staticmethod
     def _extract_records(data):
-        from tools import extract_records
+        from app.tools import extract_records
 
         return extract_records(data)
 
     @staticmethod
     def _generate_timeline(extracted, out_img: str) -> None:
-        from tools import generate_timeline
+        from app.tools import generate_timeline
 
         generate_timeline(extracted, out_img)
 

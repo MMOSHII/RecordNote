@@ -70,8 +70,8 @@ def dim(msg: str) -> str:  return _c("2",  msg)
 # ─────────────────────────────────────────────────────────────────────────────
 # Filesystem layout — kept in sync with the paths used by the application code
 #
-#   utils/transcribe.py  → MODEL_DIR = f"models/faster-whisper-{MODEL_SIZE}"
-#   utils/translate.py   → DEFAULT_CT2_DIR = "models/nllb-200-distilled-600M-ct2"
+#   app/utils/transcribe.py  → MODEL_DIR = f"models/faster-whisper-{MODEL_SIZE}"
+#   app/utils/translate.py   → DEFAULT_CT2_DIR = "models/nllb-200-distilled-600M-ct2"
 #   .env / LlamaCppProvider → LLAMA_CPP_MODEL_PATH (configurable)
 # ─────────────────────────────────────────────────────────────────────────────
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -84,7 +84,7 @@ GGUF_DIR   = MODELS_DIR / "gguf"
 # ─────────────────────────────────────────────────────────────────────────────
 
 # faster-whisper sizes — each maps to a Systran HuggingFace repo.
-# local_dir must match MODEL_DIR in utils/transcribe.py for drop-in use.
+# local_dir must match MODEL_DIR in app/utils/transcribe.py for drop-in use.
 WHISPER_MODELS: Dict[str, Dict[str, Any]] = {
     "tiny": {
         "repo":        "Systran/faster-whisper-tiny",
@@ -119,7 +119,7 @@ WHISPER_MODELS: Dict[str, Dict[str, Any]] = {
 }
 
 # CTranslate2 translation models (NLLB-200).
-# ct2_dir must match DEFAULT_CT2_DIR in utils/translate.py for the 600M variant.
+# ct2_dir must match DEFAULT_CT2_DIR in app/utils/translate.py for the 600M variant.
 CT2_MODELS: Dict[str, Dict[str, Any]] = {
     "nllb-200-600M": {
         "hf_repo":     "facebook/nllb-200-distilled-600M",
@@ -677,11 +677,11 @@ def print_summary(
         sizes = [Path(p).name.replace("faster-whisper-", "") for p in whisper_paths]
         size_str = " | ".join(sizes)
         inner_text = f'MODEL_SIZE = "{sizes[0]}"'
-        print(f"\n  {info('Whisper — edit MODEL_SIZE in utils/transcribe.py:')}")
+        print(f"\n  {info('Whisper — edit MODEL_SIZE in app/utils/transcribe.py:')}")
         print(f"      {_c('33', inner_text)}  {dim(f'# available: {size_str}')}")
 
     if ct2_paths:
-        print(f"\n  {info('CTranslate2 — already auto-detected by utils/translate.py')}")
+        print(f"\n  {info('CTranslate2 — already auto-detected by app/utils/translate.py')}")
         for p in ct2_paths:
             print(f"      {dim(p)}")
 

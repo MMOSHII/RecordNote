@@ -57,13 +57,13 @@ class TranscriptionService:
 
     @staticmethod
     def _json_to_txt(json_path: str, txt_path: str) -> None:
-        from tools import json_to_txt
+        from app.tools import json_to_txt
 
         json_to_txt(json_path, txt_path)
 
     @staticmethod
     def _json_to_srt(json_path: str, srt_path: str) -> None:
-        from tools import json_to_srt
+        from app.tools import json_to_srt
 
         json_to_srt(json_path, srt_path)
 

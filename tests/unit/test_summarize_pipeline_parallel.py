@@ -7,7 +7,7 @@ import pytest
 
 import importlib.util
 
-_SUMMARIZE_PATH = Path(__file__).resolve().parents[2] / "utils" / "summarize_conv.py"
+_SUMMARIZE_PATH = Path(__file__).resolve().parents[2] / "app" / "utils" / "summarize_conv.py"
 _SPEC = importlib.util.spec_from_file_location("summarize_conv_under_test", _SUMMARIZE_PATH)
 assert _SPEC and _SPEC.loader
 summarize_conv = importlib.util.module_from_spec(_SPEC)

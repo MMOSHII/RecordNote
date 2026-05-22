@@ -17,7 +17,7 @@ class FasterWhisperProvider(BaseSTTProvider):
         lang: Optional[str],
         config: Dict[str, Any],
     ) -> Dict[str, Any]:
-        from utils import diarize_and_transcribe
+        from app.utils import diarize_and_transcribe
 
         diarize_and_transcribe(audio_path, json_path, lang=lang)
         return {"provider": self.name}

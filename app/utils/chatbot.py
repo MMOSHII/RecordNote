@@ -1,7 +1,7 @@
 from typing import Any, Dict, List
 
 from app.prompts.chatbot.prompt_builder import ChatbotPromptBuilder
-from utils.summarize_conv import LLMProvider
+from app.utils.summarize_conv import LLMProvider
 
 
 _chatbot_prompt_builder = ChatbotPromptBuilder()
