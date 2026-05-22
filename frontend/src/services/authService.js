@@ -2,6 +2,8 @@ import { useAppStore } from '../stores/appStore'
 import { requestJson } from './httpClient'
 import { env } from '../config/env'
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
 /**
  * Returns true when running inside a Capacitor native app (Android / iOS).
  * Falls back to false in a regular browser.
@@ -280,4 +282,44 @@ export async function validateRuntimeCapabilities() {
     }
   }
   return data
+}
+
+export async function waitForRuntimeCapabilities({
+  maxAttempts = 20,
+  intervalMs = 1500,
+  onAttempt = null
+} = {}) {
+  let lastPayload = null
+  let lastError = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (typeof onAttempt === 'function') {
+      onAttempt({ attempt, maxAttempts })
+    }
+
+    try {
+      const payload = await validateRuntimeCapabilities()
+      lastPayload = payload
+      if (payload?.ready) {
+        return payload
+      }
+    } catch (error) {
+      lastError = error
+      if (error?.status === 401 || error?.status === 403) {
+        throw error
+      }
+    }
+
+    if (attempt < maxAttempts) {
+      await sleep(intervalMs)
+    }
+  }
+
+  if (lastPayload) {
+    return lastPayload
+  }
+  if (lastError) {
+    throw lastError
+  }
+  return { ready: false }
 }

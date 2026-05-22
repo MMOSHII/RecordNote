@@ -190,6 +190,17 @@
         </button>
       </div>
 
+      <div
+        v-if="waitingBackend"
+        class="bg-blue-50 border border-blue-200 text-blue-700 text-sm rounded-xl p-3 mt-4 flex items-center gap-2"
+      >
+        <svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+        </svg>
+        <span>{{ waitingMsg || 'Backend is preparing...' }}</span>
+      </div>
+
       <!-- Error message -->
       <div v-if="errorMsg" class="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl p-3 mt-4">
         {{ errorMsg }}
@@ -210,7 +221,7 @@ import {
   signInWithGoogleNative,
   loginBasic,
   loginWithApiToken,
-  validateRuntimeCapabilities
+  waitForRuntimeCapabilities
 } from '../services/authService'
 import { env } from '../config/env'
 import { useI18n } from '../i18n/index.js'
@@ -222,6 +233,8 @@ const { state } = useAppStore()
 const { t } = useI18n()
 const errorMsg = ref('')
 const loading = ref(false)
+const waitingBackend = ref(false)
+const waitingMsg = ref('')
 const tab = ref('basic')
 const identifier = ref('')
 const password = ref('')
@@ -234,6 +247,23 @@ const apiUrl = ref(state.settings.apiUrl || '')
 
 const GOOGLE_CLIENT_ID = env.googleClientId
 const isNative = isCapacitorNative()
+
+const ensureBackendReady = async () => {
+  waitingBackend.value = true
+  try {
+    const capability = await waitForRuntimeCapabilities({
+      maxAttempts: 20,
+      intervalMs: 1500,
+      onAttempt: ({ attempt, maxAttempts }) => {
+        waitingMsg.value = `Backend is preparing (${attempt}/${maxAttempts})...`
+      }
+    })
+    return capability
+  } finally {
+    waitingBackend.value = false
+    waitingMsg.value = ''
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Google OAuth – web GIS flow
@@ -252,9 +282,9 @@ const handleCredentialResponse = (response) => {
       }
     }
     state.authMethod = 'oauth'
-      const capability = await validateRuntimeCapabilities()
+      const capability = await ensureBackendReady()
       if (!capability?.ready) {
-        errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+        errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
         state.token = ''
         state.user = null
         state.authMethod = ''
@@ -276,9 +306,9 @@ const handleNativeGoogleSignIn = async () => {
   errorMsg.value = ''
   try {
     await signInWithGoogleNative()
-    const capability = await validateRuntimeCapabilities()
+    const capability = await ensureBackendReady()
     if (!capability?.ready) {
-      errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+      errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
       state.token = ''
       state.user = null
       state.authMethod = ''
@@ -301,9 +331,9 @@ const handleBasicLogin = async () => {
   errorMsg.value = ''
   try {
     await loginBasic(identifier.value, password.value)
-    const capability = await validateRuntimeCapabilities()
+    const capability = await ensureBackendReady()
     if (!capability?.ready) {
-      errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+      errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
       state.token = ''
       state.user = null
       state.authMethod = ''
@@ -326,9 +356,9 @@ const handleApiTokenLogin = async () => {
   try {
     state.settings.apiUrl = apiUrl.value.trim()
     loginWithApiToken(apiToken.value, apiDisplayName.value, apiEmail.value)
-    const capability = await validateRuntimeCapabilities()
+    const capability = await ensureBackendReady()
     if (!capability?.ready) {
-      errorMsg.value = state.capabilities.error || 'Runtime capability validation failed.'
+      errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
       state.token = ''
       state.user = null
       state.authMethod = ''
@@ -338,6 +368,7 @@ const handleApiTokenLogin = async () => {
   } catch (e) {
     errorMsg.value = e.message || t('login.apiTokenInvalid')
   } finally {
+    waitingBackend.value = false
     loading.value = false
   }
 }
