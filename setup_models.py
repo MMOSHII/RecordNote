@@ -32,14 +32,20 @@ Requirements
 # the script still starts and prints helpful messages even if they're absent.
 # ─────────────────────────────────────────────────────────────────────────────
 import argparse
+import contextlib
+import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import textwrap
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -65,6 +71,237 @@ def warn(msg: str) -> str: return _c("33", f"  ⚠  {msg}")
 def err(msg: str) -> str:  return _c("31", f"  ✗  {msg}")
 def bold(msg: str) -> str: return _c("1",  msg)
 def dim(msg: str) -> str:  return _c("2",  msg)
+
+
+class SetupError(Exception):
+    """Structured setup error carrying a stable category code."""
+
+    def __init__(self, message: str, category: str = "runtime") -> None:
+        super().__init__(message)
+        self.category = category
+
+
+@dataclass
+class RuntimeCapabilities:
+    platform: str
+    machine: str
+    python_version: str
+    has_bash: bool
+    has_sh: bool
+    has_pwsh: bool
+    has_powershell: bool
+    has_cmd: bool
+    ci: bool
+    container: bool
+    wsl: bool
+    virtualenv: bool
+    shell_preference: List[str] = field(default_factory=list)
+
+
+@dataclass
+class StepResult:
+    step: str
+    action: str
+    backend: str
+    status: str
+    duration_ms: int
+    error_code: str = ""
+    message: str = ""
+
+
+def _json_log(payload: Dict[str, Any]) -> None:
+    """Emit machine-readable JSON logs to stdout."""
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def emit_step_log(result: StepResult) -> None:
+    _json_log(
+        {
+            "event": "setup_step",
+            "step": result.step,
+            "action": result.action,
+            "backend": result.backend,
+            "status": result.status,
+            "duration_ms": result.duration_ms,
+            "error_code": result.error_code or None,
+            "message": result.message or None,
+        }
+    )
+
+
+def detect_runtime_capabilities() -> RuntimeCapabilities:
+    sysname = platform.system().lower()
+    if "windows" in sysname:
+        plat = "windows"
+        shell_order = ["pwsh", "powershell", "cmd", "bash", "sh"]
+    elif "darwin" in sysname:
+        plat = "darwin"
+        shell_order = ["bash", "sh", "pwsh", "powershell", "cmd"]
+    else:
+        plat = "linux"
+        shell_order = ["bash", "sh", "pwsh", "powershell", "cmd"]
+
+    ci = any(os.getenv(k) for k in ("CI", "GITHUB_ACTIONS", "BUILD_ID", "TF_BUILD"))
+    container = Path("/.dockerenv").exists() or "container" in os.getenv("container", "").lower()
+    wsl = "microsoft" in platform.release().lower() or bool(os.getenv("WSL_DISTRO_NAME"))
+    virtualenv = hasattr(sys, "real_prefix") or (getattr(sys, "base_prefix", sys.prefix) != sys.prefix)
+
+    return RuntimeCapabilities(
+        platform=plat,
+        machine=platform.machine(),
+        python_version=sys.version.split()[0],
+        has_bash=shutil.which("bash") is not None,
+        has_sh=shutil.which("sh") is not None,
+        has_pwsh=shutil.which("pwsh") is not None,
+        has_powershell=shutil.which("powershell") is not None,
+        has_cmd=shutil.which("cmd") is not None or plat == "windows",
+        ci=ci,
+        container=container,
+        wsl=wsl,
+        virtualenv=virtualenv,
+        shell_preference=shell_order,
+    )
+
+
+def _best_shell(caps: RuntimeCapabilities) -> Optional[str]:
+    available = {
+        "bash": caps.has_bash,
+        "sh": caps.has_sh,
+        "pwsh": caps.has_pwsh,
+        "powershell": caps.has_powershell,
+        "cmd": caps.has_cmd,
+    }
+    for shell in caps.shell_preference:
+        if available.get(shell):
+            return shell
+    return None
+
+
+def _run_shell(shell: str, command: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    if shell in {"bash", "sh"}:
+        return subprocess.run([shell, "-lc", command], capture_output=True, text=True, timeout=timeout)
+    if shell in {"pwsh", "powershell"}:
+        return subprocess.run([shell, "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["cmd", "/c", command], capture_output=True, text=True, timeout=timeout)
+
+
+def execute_step(
+    *,
+    step: str,
+    action: str,
+    caps: RuntimeCapabilities,
+    shell_command_builder: Optional[Callable[[str], str]] = None,
+    python_action: Optional[Callable[[], Any]] = None,
+    acceptable_rc: Tuple[int, ...] = (0,),
+) -> Tuple[StepResult, Any]:
+    started = time.time()
+    shell = _best_shell(caps)
+
+    if shell and shell_command_builder is not None:
+        try:
+            proc = _run_shell(shell, shell_command_builder(shell))
+            if proc.returncode in acceptable_rc:
+                result = StepResult(
+                    step=step,
+                    action=action,
+                    backend="shell",
+                    status="ok",
+                    duration_ms=int((time.time() - started) * 1000),
+                    message=(proc.stdout or "").strip(),
+                )
+                emit_step_log(result)
+                return result, proc
+            if python_action is None:
+                result = StepResult(
+                    step=step,
+                    action=action,
+                    backend="shell",
+                    status="error",
+                    duration_ms=int((time.time() - started) * 1000),
+                    error_code="shell_command_failed",
+                    message=(proc.stderr or proc.stdout or "").strip(),
+                )
+                emit_step_log(result)
+                return result, proc
+        except Exception as exc:
+            if python_action is None:
+                result = StepResult(
+                    step=step,
+                    action=action,
+                    backend="shell",
+                    status="error",
+                    duration_ms=int((time.time() - started) * 1000),
+                    error_code="shell_runtime_failure",
+                    message=str(exc),
+                )
+                emit_step_log(result)
+                return result, None
+
+    if python_action is None:
+        result = StepResult(
+            step=step,
+            action=action,
+            backend="python",
+            status="error",
+            duration_ms=int((time.time() - started) * 1000),
+            error_code="missing_python_fallback",
+        )
+        emit_step_log(result)
+        return result, None
+
+    try:
+        value = python_action()
+        result = StepResult(
+            step=step,
+            action=action,
+            backend="python",
+            status="ok",
+            duration_ms=int((time.time() - started) * 1000),
+        )
+        emit_step_log(result)
+        return result, value
+    except Exception as exc:
+        result = StepResult(
+            step=step,
+            action=action,
+            backend="python",
+            status="error",
+            duration_ms=int((time.time() - started) * 1000),
+            error_code="python_fallback_failed",
+            message=str(exc),
+        )
+        emit_step_log(result)
+        return result, None
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path):
+    """Cross-platform file lock via O_EXCL lock file."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd: Optional[int] = None
+    try:
+        while True:
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode("utf-8"))
+                break
+            except FileExistsError:
+                time.sleep(0.2)
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            lock_path.unlink()
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Atomic file write to avoid partially written config artifacts."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=str(path.parent), delete=False) as tmp:
+        tmp.write(content)
+        tmp_name = tmp.name
+    os.replace(tmp_name, path)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -204,7 +441,39 @@ OLLAMA_MODELS: Dict[str, Dict[str, Any]] = {
 # Dependency checker
 # ─────────────────────────────────────────────────────────────────────────────
 
-def check_dependencies(need_ollama: bool = False) -> bool:
+def _has_network(host: str, port: int = 443, timeout: float = 3.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _shell_which(name: str, caps: RuntimeCapabilities) -> bool:
+    def shell_cmd(shell: str) -> str:
+        if shell in {"bash", "sh"}:
+            return f"command -v {name} >/dev/null"
+        if shell in {"pwsh", "powershell"}:
+            return f"if (Get-Command {name} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
+        return f"where {name} >nul 2>nul"
+
+    def py_fallback() -> bool:
+        return shutil.which(name) is not None
+
+    result, value = execute_step(
+        step="dependency",
+        action=f"which:{name}",
+        caps=caps,
+        shell_command_builder=shell_cmd,
+        python_action=py_fallback,
+        acceptable_rc=(0,),
+    )
+    if isinstance(value, subprocess.CompletedProcess):
+        return value.returncode == 0
+    return bool(value) and result.status == "ok"
+
+
+def check_dependencies(caps: RuntimeCapabilities, need_ollama: bool = False) -> Tuple[bool, List[str]]:
     """
     Verify that required tools and Python packages are available.
 
@@ -212,6 +481,7 @@ def check_dependencies(need_ollama: bool = False) -> bool:
     for optional ones that are missing.
     """
     all_ok = True
+    warnings_list: List[str] = []
 
     # ── Python version ────────────────────────────────────────────────────────
     if sys.version_info < (3, 10):
@@ -233,29 +503,35 @@ def check_dependencies(need_ollama: bool = False) -> bool:
         import ctranslate2  # noqa: F401
         print(ok("ctranslate2 is installed"))
     except ImportError:
-        print(warn("ctranslate2 not found — CTranslate2 models will be unavailable."))
+        msg = "ctranslate2 not found — CTranslate2 models will be unavailable."
+        print(warn(msg))
         print(dim("       Install with: pip install 'ctranslate2>=4.0.0'"))
+        warnings_list.append(msg)
 
     # ── transformers (needed for CTranslate2 tokenizer) ──────────────────────
     try:
         import transformers  # noqa: F401
         print(ok("transformers is installed"))
     except ImportError:
-        print(warn("transformers not found — CTranslate2 conversion will fail."))
+        msg = "transformers not found — CTranslate2 conversion will fail."
+        print(warn(msg))
         print(dim("       Install with: pip install 'transformers>=4.48.0'"))
+        warnings_list.append(msg)
 
     # ── llama-cpp-python (needed to USE downloaded GGUF models) ──────────────
     try:
         import llama_cpp  # noqa: F401
         print(ok("llama-cpp-python is installed"))
     except ImportError:
-        print(warn("llama-cpp-python not found — GGUF models can be downloaded but"))
+        msg = "llama-cpp-python not found — GGUF models can be downloaded but not used until installed."
+        print(warn(msg))
         print(dim("       not used until installed: pip install 'llama-cpp-python>=0.2.0'"))
+        warnings_list.append(msg)
 
     # ── Ollama binary (only required when pulling Ollama models) ─────────────
-    ollama_path = shutil.which("ollama")
-    if ollama_path:
-        print(ok(f"Ollama binary found at {ollama_path}"))
+    has_ollama = _shell_which("ollama", caps)
+    if has_ollama:
+        print(ok("Ollama binary found"))
     else:
         msg = "Ollama binary not found — Ollama models cannot be downloaded."
         if need_ollama:
@@ -264,8 +540,9 @@ def check_dependencies(need_ollama: bool = False) -> bool:
         else:
             print(warn(msg))
             print(dim("       Install from: https://ollama.com/download"))
+            warnings_list.append(msg)
 
-    return all_ok
+    return all_ok, warnings_list
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -354,16 +631,33 @@ def _gguf_exists(cfg: Dict[str, Any]) -> bool:
     return (GGUF_DIR / cfg["filename"]).exists()
 
 
-def _ollama_model_exists(tag: str) -> bool:
+def _ollama_model_exists(tag: str, caps: RuntimeCapabilities) -> bool:
     """Return True when the Ollama tag is already pulled locally."""
-    try:
-        result = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True, text=True, timeout=10,
-        )
-        return tag.split(":")[0] in result.stdout
-    except Exception:
-        return False
+
+    key = tag.split(":")[0]
+
+    def shell_cmd(shell: str) -> str:
+        if shell in {"bash", "sh"}:
+            return f"ollama list | grep -E '^({key})[: ]' >/dev/null"
+        if shell in {"pwsh", "powershell"}:
+            return f"$o=ollama list; if($o -match '^{key}[: ]'){{exit 0}} else {{exit 1}}"
+        return f"ollama list | findstr /R /C:\"^{key}[: ]\" >nul"
+
+    def py_fallback() -> bool:
+        result = subprocess.run(["ollama", "list"], capture_output=True, text=True, timeout=10)
+        return key in result.stdout
+
+    _, value = execute_step(
+        step="ollama_check",
+        action=f"check_model:{tag}",
+        caps=caps,
+        shell_command_builder=shell_cmd,
+        python_action=py_fallback,
+        acceptable_rc=(0,),
+    )
+    if isinstance(value, subprocess.CompletedProcess):
+        return value.returncode == 0
+    return bool(value)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
