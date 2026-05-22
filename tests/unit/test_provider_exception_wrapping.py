@@ -5,7 +5,7 @@ from pathlib import Path
 from app.core.llm_errors import LLMProviderError
 
 
-_MODULE_PATH = Path(__file__).resolve().parents[2] / "utils" / "summarize_conv.py"
+_MODULE_PATH = Path(__file__).resolve().parents[2] / "app" / "utils" / "summarize_conv.py"
 _SPEC = importlib.util.spec_from_file_location("tests._summarize_conv", _MODULE_PATH)
 assert _SPEC and _SPEC.loader
 _MODULE = importlib.util.module_from_spec(_SPEC)
