@@ -4,7 +4,7 @@ import contextlib
 import logging
 import warnings
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -86,7 +86,18 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 @app.middleware("http")
 async def add_api_security_headers(request: Request, call_next):
-    await _RATE_LIMITER.enforce(request)
+    try:
+        await _RATE_LIMITER.enforce(request)
+    except HTTPException as exc:
+        response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        if request.url.path.startswith("/api/"):
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Permissions-Policy"] = "geolocation=(), microphone=()"
+        return response
     response = await request_tracing_middleware(request, call_next)
     if request.url.path.startswith("/api/"):
         response.headers["X-Content-Type-Options"] = "nosniff"

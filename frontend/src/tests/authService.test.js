@@ -287,3 +287,27 @@ describe('changePassword()', () => {
     await expect(changePassword('wrong', 'new')).rejects.toThrow('Current password is incorrect')
   })
 })
+
+// ---------------------------------------------------------------------------
+// validateRuntimeCapabilities
+// ---------------------------------------------------------------------------
+describe('validateRuntimeCapabilities()', () => {
+  beforeEach(() => {
+    vi.resetModules()
+  })
+
+  it('logs out automatically on 401 invalid token', async () => {
+    mockFetch(401, { detail: 'Invalid or expired token.' })
+    const store = await freshStore()
+    store.state.token = 'bad-token'
+    store.state.user = { name: 'User', email: 'user@example.com', picture: '' }
+    store.state.authMethod = 'api'
+
+    const { validateRuntimeCapabilities } = await import('../services/authService.js')
+    await expect(validateRuntimeCapabilities()).rejects.toThrow('Invalid or expired token.')
+
+    expect(store.state.token).toBe('')
+    expect(store.state.user).toBeNull()
+    expect(store.state.authMethod).toBe('')
+  })
+})

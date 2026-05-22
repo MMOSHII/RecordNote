@@ -25,6 +25,8 @@ class InMemoryRateLimiter:
         settings = self._config_service.snapshot()
         if not settings.rate_limit_enabled:
             return
+        if request.method.upper() == "OPTIONS":
+            return
         if self._is_exempt_path(request.url.path):
             return
 

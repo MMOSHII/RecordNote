@@ -251,14 +251,23 @@ export async function refreshAccessToken() {
 export async function validateRuntimeCapabilities() {
   const store = useAppStore()
   const url = `${store.getBaseUrl()}/api/v1/capabilities/validate`
-  const data = await requestJson(url, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-      Authorization: store.state.token ? `Bearer ${store.state.token}` : undefined
-    },
-    timeoutMs: 10000
-  })
+  let data
+  try {
+    data = await requestJson(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: store.state.token ? `Bearer ${store.state.token}` : undefined
+      },
+      timeoutMs: 10000
+    })
+  } catch (error) {
+    if (error?.status === 401 || error?.status === 403) {
+      store.logout()
+      store.state.capabilities.error = error?.message || 'Authentication failed. Please sign in again.'
+    }
+    throw error
+  }
   store.state.capabilities.ready = Boolean(data?.ready)
   store.state.capabilities.checkedAt = Date.now()
   store.state.capabilities.error = data?.ready ? '' : (data?.checks || []).filter(c => !c.ok).map(c => c.message).join(' ')
