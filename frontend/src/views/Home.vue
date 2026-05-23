@@ -195,11 +195,13 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/appStore'
 import { getHistory, GET_CACHE_TTL_MS } from '../services/api.js'
 import { useI18n } from '../i18n/index.js'
+import { useJobStatus } from '../composables/useJobStatus.js'
 
 const store = useAppStore()
 const router = useRouter()
 const pipeline = store.state.pipeline
 const { t } = useI18n()
+const { statusClass, displayStatus, formatDate, extractStatusString } = useJobStatus()
 
 // ── Pipeline banner ────────────────────────────────────────────────────
 const showPipelineBanner = computed(() =>
@@ -223,10 +225,6 @@ const timeOfDay = computed(() => {
 })
 
 // ── Stats helpers ─────────────────────────────────────────────────────
-const extractStatusString = (status) =>
-  typeof status === 'string' ? status
-    : status?.visualize || status?.summarize || status?.transcribe || 'unknown'
-
 // ── Stats ──────────────────────────────────────────────────────────────
 const totalJobs = computed(() => jobs.value.length)
 
@@ -244,29 +242,6 @@ const pendingJobs = computed(() =>
 
 // ── Recent jobs (5 most recent) ─────────────────────────────────────
 const recentJobs = computed(() => jobs.value.slice(0, 5))
-
-// ── Status helpers ────────────────────────────────────────────────────
-const statusClass = (status) => {
-  const map = {
-    done: 'bg-emerald-100 text-emerald-700',
-    completed: 'bg-emerald-100 text-emerald-700',
-    error: 'bg-red-100 text-red-700',
-    failed: 'bg-red-100 text-red-700',
-    running: 'bg-indigo-100 text-indigo-700',
-    processing: 'bg-indigo-100 text-indigo-700',
-    pending: 'bg-amber-100 text-amber-700'
-  }
-  return map[String(extractStatusString(status)).toLowerCase()] || 'bg-slate-100 text-slate-600'
-}
-
-const displayStatus = (status) => String(extractStatusString(status)).toUpperCase()
-
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
-  try {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(dateStr))
-  } catch { return dateStr }
-}
 
 // ── Navigation ─────────────────────────────────────────────────────────
 const openJob = (folderName) => {

@@ -688,6 +688,7 @@ import { createRequestCanceller } from '../services/httpClient'
 import { useAppStore } from '../stores/appStore'
 import { useChatbotStore } from '../stores/chatbotStore'
 import { useI18n } from '../i18n/index.js'
+import { useJobStatus } from '../composables/useJobStatus.js'
 import ChatHistoryPanel from '../components/ChatHistoryPanel.jsx'
 import ChatInput from '../components/ChatInput.jsx'
 import ChatMessageList from '../components/ChatMessageList.jsx'
@@ -697,6 +698,7 @@ const route = useRoute()
 const store = useAppStore()
 const chatbotStore = useChatbotStore()
 const { t } = useI18n()
+const { statusClass, formatDate } = useJobStatus()
 
 const TRANSLATE_LANGUAGES = [
   { code: 'Acehnese', label: 'Acehnese' },
@@ -974,29 +976,6 @@ const availableTranslations = computed(() => {
   if (!translations || typeof translations !== 'object') return []
   return Object.keys(translations)
 })
-
-// --- Status helpers ---
-const statusClass = (status) => {
-  const map = {
-    done: 'bg-emerald-100 text-emerald-700',
-    completed: 'bg-emerald-100 text-emerald-700',
-    error: 'bg-red-100 text-red-700',
-    failed: 'bg-red-100 text-red-700',
-    running: 'bg-indigo-100 text-indigo-700',
-    processing: 'bg-indigo-100 text-indigo-700',
-    pending: 'bg-amber-100 text-amber-700'
-  }
-  return map[String(status || '').toLowerCase()] || 'bg-slate-100 text-slate-600'
-}
-
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
-  try {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(dateStr))
-  } catch {
-    return dateStr
-  }
-}
 
 const canSummarize = computed(() =>
   manifest.value && String(manifest.value.status?.summarize || '').toLowerCase() !== 'done'

@@ -235,10 +235,12 @@ import { normalizeFlashcardsPayload, normalizeChatHistoryPayload } from '../serv
 import { useAppStore } from '../stores/appStore'
 import { isCapacitorNative } from '../services/authService'
 import { useI18n } from '../i18n/index.js'
+import { useJobStatus } from '../composables/useJobStatus.js'
 
 const router = useRouter()
 const store = useAppStore()
 const { t } = useI18n()
+const { statusClass, displayStatus, formatDate } = useJobStatus()
 
 const jobs = ref(Array.isArray(store.state.historyCache) ? [...store.state.historyCache] : [])
 const loading = ref(false)
@@ -378,42 +380,6 @@ const saveRename = async (job) => {
     error.value = err.message
   } finally {
     renamePending[historyId] = false
-  }
-}
-
-const statusClass = (status) => {
-  const map = {
-    done: 'bg-emerald-100 text-emerald-700',
-    completed: 'bg-emerald-100 text-emerald-700',
-    error: 'bg-red-100 text-red-700',
-    failed: 'bg-red-100 text-red-700',
-    running: 'bg-indigo-100 text-indigo-700',
-    processing: 'bg-indigo-100 text-indigo-700',
-    pending: 'bg-amber-100 text-amber-700'
-  }
-  const normalized =
-    typeof status === 'string' ? status
-      : status?.visualize || status?.summarize || status?.transcribe || 'unknown'
-  return map[String(normalized).toLowerCase()] || 'bg-slate-100 text-slate-600'
-}
-
-const displayStatus = (status) => {
-  const normalized =
-    typeof status === 'string'
-      ? status
-      : status?.visualize || status?.summarize || status?.transcribe || 'unknown'
-  return String(normalized).toUpperCase()
-}
-
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    }).format(new Date(dateStr))
-  } catch {
-    return dateStr
   }
 }
 
