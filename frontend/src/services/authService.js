@@ -12,6 +12,13 @@ export function isCapacitorNative() {
   return typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() === true
 }
 
+/**
+ * Returns true when running inside a native app and the device is currently offline.
+ */
+export function isNativeOffline() {
+  return isCapacitorNative() && typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
 // ---------------------------------------------------------------------------
 // Google OAuth – native Capacitor path
 // ---------------------------------------------------------------------------

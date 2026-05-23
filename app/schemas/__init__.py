@@ -8,6 +8,9 @@ from app.schemas.auth import (
     ResetPasswordRequest,
 )
 from app.schemas.pipeline import (
+    BaseJobRequest,
+    BaseTokenRequest,
+    LLMProviderFields,
     ChatMessage,
     ChatbotMessageRequest,
     ChatbotSessionCreateRequest,
@@ -36,6 +39,9 @@ from app.schemas.stt_provider_schema import (
 )
 
 __all__ = [
+    "BaseJobRequest",
+    "BaseTokenRequest",
+    "LLMProviderFields",
     "ChangePasswordRequest",
     "DeleteAccountRequest",
     "ForgotPasswordRequest",

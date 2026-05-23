@@ -232,13 +232,16 @@ import {
   GET_CACHE_TTL_MS
 } from '../services/api.js'
 import { normalizeFlashcardsPayload, normalizeChatHistoryPayload } from '../services/historyArtifacts'
+import { normalizeHistoryResponse } from '../services/historyResponse.js'
 import { useAppStore } from '../stores/appStore'
 import { isCapacitorNative } from '../services/authService'
 import { useI18n } from '../i18n/index.js'
+import { useJobStatus } from '../composables/useJobStatus.js'
 
 const router = useRouter()
 const store = useAppStore()
 const { t } = useI18n()
+const { statusClass, displayStatus, formatDate } = useJobStatus()
 
 const jobs = ref(Array.isArray(store.state.historyCache) ? [...store.state.historyCache] : [])
 const loading = ref(false)
@@ -256,6 +259,11 @@ const selectMode = ref(false)
 const selected = reactive({})
 const deleting = ref(false)
 const showDeleteConfirm = ref(false)
+
+const syncHistoryCaches = () => {
+  store.state.historyCache = [...jobs.value]
+  store.state.historySummaryCache = normalizeHistoryResponse({ jobs: jobs.value }).summary
+}
 
 const selectedCount = computed(() => Object.values(selected).filter(Boolean).length)
 
@@ -306,7 +314,7 @@ const executeDelete = async () => {
     await deleteJobs(names)
     // Remove deleted entries from local state immediately
     jobs.value = jobs.value.filter(j => !names.includes(j.folder_name))
-    store.state.historyCache = [...jobs.value]
+    syncHistoryCaches()
     names.forEach(k => delete selected[k])
     selectMode.value = false
   } catch (err) {
@@ -371,49 +379,13 @@ const saveRename = async (job) => {
     job.title = response?.title || normalized
     job.display_title = response?.title || normalized
     if (response?.updated_at) job.updated_at = response.updated_at
-    store.state.historyCache = [...jobs.value]
+    syncHistoryCaches()
   } catch (err) {
     job.title = previousTitle
     job.display_title = previousDisplayTitle
     error.value = err.message
   } finally {
     renamePending[historyId] = false
-  }
-}
-
-const statusClass = (status) => {
-  const map = {
-    done: 'bg-emerald-100 text-emerald-700',
-    completed: 'bg-emerald-100 text-emerald-700',
-    error: 'bg-red-100 text-red-700',
-    failed: 'bg-red-100 text-red-700',
-    running: 'bg-indigo-100 text-indigo-700',
-    processing: 'bg-indigo-100 text-indigo-700',
-    pending: 'bg-amber-100 text-amber-700'
-  }
-  const normalized =
-    typeof status === 'string' ? status
-      : status?.visualize || status?.summarize || status?.transcribe || 'unknown'
-  return map[String(normalized).toLowerCase()] || 'bg-slate-100 text-slate-600'
-}
-
-const displayStatus = (status) => {
-  const normalized =
-    typeof status === 'string'
-      ? status
-      : status?.visualize || status?.summarize || status?.transcribe || 'unknown'
-  return String(normalized).toUpperCase()
-}
-
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    }).format(new Date(dateStr))
-  } catch {
-    return dateStr
   }
 }
 
@@ -438,10 +410,11 @@ const loadHistory = async () => {
   error.value = ''
   try {
     const result = await getHistory({ cacheTtlMs: GET_CACHE_TTL_MS.HISTORY })
-    const normalized = Array.isArray(result) ? result : (result.jobs || result.data || [])
-    jobs.value = normalized
-    store.state.historyCache = normalized
-    await syncHistoryDetailsForOffline(normalized)
+    const normalized = normalizeHistoryResponse(result)
+    jobs.value = normalized.jobs
+    store.state.historyCache = normalized.jobs
+    store.state.historySummaryCache = normalized.summary
+    await syncHistoryDetailsForOffline(normalized.jobs)
   } catch (err) {
     const cached = Array.isArray(store.state.historyCache) ? store.state.historyCache : []
     if (cached.length) {
@@ -512,6 +485,7 @@ const syncSingleHistoryDetail = async (job) => {
     chatMessages: chatbotHistoryResult.status === 'fulfilled'
       ? normalizeChatHistoryPayload(chatbotHistoryResult.value)
       : normalizeChatHistoryPayload(existing?.chatMessages),
+    manifest: jobDetail || existing?.manifest || null,
     manifestUpdatedAt,
     updatedAt: new Date().toISOString()
   }

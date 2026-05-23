@@ -69,6 +69,11 @@
 
     <!-- Padding for mobile bottom nav -->
     <div v-if="store.state.token" class="md:hidden h-16" />
+    <BlockingStatusModal
+      :open="showHomeBootstrapModal"
+      :title="store.state.backendBootstrap.title || t('home.preparingWorkspaceTitle')"
+      :message="store.state.backendBootstrap.message || t('home.preparingWorkspaceDescription')"
+    />
     <PipelineModal />
     <NotificationContainer />
   </div>
@@ -82,6 +87,7 @@ import { refreshAccessToken } from './services/authService'
 import { getProcessingLockStatus } from './services/api'
 import NavIcon from './components/NavIcon.vue'
 import ErrorBoundary from './components/ErrorBoundary.vue'
+import BlockingStatusModal from './components/BlockingStatusModal.vue'
 import PipelineModal from './components/PipelineModal.vue'
 import NotificationContainer from './components/notifications/NotificationContainer.vue'
 import { useI18n } from './i18n/index.js'
@@ -95,6 +101,9 @@ const isBackNavigation = ref(false)
 const { t } = useI18n()
 const { observeReveals, disconnectReveals } = useScrollReveal()
 let processingLockTimer = null
+const showHomeBootstrapModal = computed(() =>
+  Boolean(store.state.token && route.path === '/' && store.state.backendBootstrap?.active)
+)
 
 const isHistoryDetailPath = (path) => /^\/history\/[^/]+$/.test(path || '')
 const handlePopstate = () => {
