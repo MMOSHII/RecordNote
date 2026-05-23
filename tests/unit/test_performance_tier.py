@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-import os
-
 import pytest
 
-from app.core.config import _apply_performance_tier, _detected_device_tier, AppSettings, _default_stt_provider_configs
+from app.core.config import (
+    _apply_performance_tier,
+    _detected_device_tier,
+    AppSettings,
+    _default_stt_provider_configs,
+)
 
 
 def _make_settings(**kwargs) -> AppSettings:
@@ -38,13 +41,26 @@ def test_low_tier_disables_local_stt_providers():
     assert settings.stt_providers["faster_whisper"]["enabled"] is False
     assert settings.stt_providers["whisper_cpp"]["enabled"] is False
     assert settings.stt_providers["local_transformer"]["enabled"] is False
+    assert settings.stt_active_provider in {"openai", "google"}
+    assert settings.llm_provider in {"openai", "gemini", "claude", "groq"}
 
 
-def test_mid_low_tier_sets_base_model():
+def test_mid_low_tier_sets_smallest_local_model():
     settings = _make_settings(performance_device_tier="mid_low")
     settings = _apply_performance_tier(settings)
-    assert settings.stt_providers["faster_whisper"]["model"] == "base"
+    assert settings.stt_providers["faster_whisper"]["model"] == "tiny"
     assert settings.stt_providers["faster_whisper"]["concurrency_limit"] == 1
+    assert settings.stt_active_provider == "faster_whisper"
+    assert settings.llm_provider == "ollama"
+    assert settings.llm_model == "phi3:mini"
+
+
+def test_mid_tier_uses_balanced_local_models():
+    settings = _make_settings(performance_device_tier="mid")
+    settings = _apply_performance_tier(settings)
+    assert settings.stt_providers["faster_whisper"]["model"] == "medium"
+    assert settings.llm_provider == "ollama"
+    assert settings.llm_model == "qwen2.5:7b"
 
 
 def test_high_tier_increases_concurrency():
@@ -53,6 +69,9 @@ def test_high_tier_increases_concurrency():
     assert settings.pipeline_worker_count == 3
     assert settings.pipeline_queue_maxsize == 64
     assert settings.stt_providers["faster_whisper"]["concurrency_limit"] == 4
+    assert settings.stt_providers["faster_whisper"]["model"] == "large-v3"
+    assert settings.llm_provider == "ollama"
+    assert settings.llm_model == "qwen3:8b"
 
 
 def test_auto_tier_overrides_provided_tier():
@@ -67,3 +86,14 @@ def test_unknown_tier_falls_back_to_mid():
     settings = _apply_performance_tier(settings)
     # mid profile values
     assert settings.pipeline_queue_maxsize == 32
+
+
+def test_requested_high_tier_downgrades_when_resources_are_low(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        "app.core.config._detect_hardware_resources",
+        lambda: {"platform": "linux", "cpu_count": 2, "ram_gb": 3.5, "vram_gb": 1.0},
+    )
+    settings = _make_settings(performance_device_tier="high", performance_auto_tier=False)
+    settings = _apply_performance_tier(settings)
+    assert settings.performance_device_tier == "low"
+    assert settings.stt_active_provider in {"openai", "google"}

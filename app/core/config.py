@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import platform
+import subprocess
+import ctypes
 from pathlib import Path
 from threading import RLock
 from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+logger = logging.getLogger(__name__)
+
+_TIER_ORDER = ("low", "mid_low", "mid", "mid_high", "high")
+_LOCAL_STT_PROVIDERS = ("faster_whisper", "whisper_cpp", "local_transformer")
+_API_STT_PROVIDERS = ("openai", "google")
 
 
 class EstimateRates(BaseModel):
@@ -365,28 +375,195 @@ def _default_stt_provider_configs() -> Dict[str, Dict[str, Any]]:
 
 
 def _detected_device_tier() -> str:
-    cpu_count = os.cpu_count() or 2
+    resources = _detect_hardware_resources()
+    return _max_tier_for_resources(resources)
+
+
+def _detect_hardware_resources() -> Dict[str, Any]:
+    return {
+        "platform": platform.system().lower(),
+        "cpu_count": int(os.cpu_count() or 2),
+        "ram_gb": _detect_system_ram_gb(),
+        "vram_gb": _detect_vram_gb(),
+    }
+
+
+def _detect_system_ram_gb() -> float:
+    try:
+        if hasattr(os, "sysconf"):
+            pages = int(os.sysconf("SC_PHYS_PAGES"))
+            page_size = int(os.sysconf("SC_PAGE_SIZE"))
+            if pages > 0 and page_size > 0:
+                return (pages * page_size) / (1024 ** 3)
+    except Exception:
+        pass
+
+    system = platform.system().lower()
+    if system == "darwin":
+        try:
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True).strip()
+            return int(out) / (1024 ** 3)
+        except Exception:
+            return 8.0
+
+    if system == "windows":
+        try:
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            memory_status = MEMORYSTATUSEX()
+            memory_status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory_status))
+            return memory_status.ullTotalPhys / (1024 ** 3)
+        except Exception:
+            return 8.0
+
+    return 8.0
+
+
+def _detect_vram_gb() -> Optional[float]:
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        first = out.strip().splitlines()[0]
+        return float(first) / 1024.0
+    except Exception:
+        return None
+
+
+def _tier_rank(tier: str) -> int:
+    try:
+        return _TIER_ORDER.index(tier)
+    except ValueError:
+        return _TIER_ORDER.index("mid")
+
+
+def _tier_from_rank(rank: int) -> str:
+    idx = max(0, min(len(_TIER_ORDER) - 1, rank))
+    return _TIER_ORDER[idx]
+
+
+def _max_tier_for_resources(resources: Dict[str, Any]) -> str:
+    cpu_count = int(resources.get("cpu_count") or 2)
+    ram_gb = float(resources.get("ram_gb") or 8.0)
+    vram = resources.get("vram_gb")
+
     if cpu_count <= 2:
-        return "low"
-    if cpu_count <= 4:
-        return "mid_low"
-    if cpu_count <= 8:
+        cpu_tier = "low"
+    elif cpu_count <= 4:
+        cpu_tier = "mid_low"
+    elif cpu_count <= 8:
+        cpu_tier = "mid"
+    elif cpu_count <= 12:
+        cpu_tier = "mid_high"
+    else:
+        cpu_tier = "high"
+
+    if ram_gb < 4:
+        ram_tier = "low"
+    elif ram_gb < 8:
+        ram_tier = "mid_low"
+    elif ram_gb < 16:
+        ram_tier = "mid"
+    elif ram_gb < 24:
+        ram_tier = "mid_high"
+    else:
+        ram_tier = "high"
+
+    vram_tier = "high"
+    if vram is not None:
+        vram = float(vram)
+        if vram < 1.5:
+            vram_tier = "low"
+        elif vram < 3:
+            vram_tier = "mid_low"
+        elif vram < 6:
+            vram_tier = "mid"
+        elif vram < 10:
+            vram_tier = "mid_high"
+
+    return _tier_from_rank(min(_tier_rank(cpu_tier), _tier_rank(ram_tier), _tier_rank(vram_tier)))
+
+
+def _normalize_tier(value: str) -> str:
+    tier = (value or "mid").strip().lower()
+    if tier not in _TIER_ORDER:
+        logger.warning("Unknown performance tier '%s'; falling back to 'mid'.", value)
         return "mid"
-    if cpu_count <= 12:
-        return "mid_high"
-    return "high"
+    return tier
+
+
+def _is_api_key_configured(provider_cfg: Dict[str, Any], default_env_name: str) -> bool:
+    explicit = (provider_cfg or {}).get("api_key")
+    if explicit:
+        return True
+    env_name = (provider_cfg or {}).get("api_key_env") or default_env_name
+    return bool(os.getenv(env_name))
+
+
+def _preferred_api_stt_provider(settings: AppSettings) -> str:
+    openai_cfg = settings.stt_providers.get("openai", {})
+    google_cfg = settings.stt_providers.get("google", {})
+    if _is_api_key_configured(openai_cfg, "OPENAI_API_KEY"):
+        return "openai"
+    if _is_api_key_configured(google_cfg, "GOOGLE_SPEECH_API_KEY") or bool(os.getenv("GOOGLE_API_KEY")):
+        return "google"
+    return "openai"
+
+
+def _preferred_api_llm_provider(settings: AppSettings) -> tuple[str, str]:
+    if settings.llm_api_key or os.getenv("OPENAI_API_KEY"):
+        return "openai", "gpt-4o-mini"
+    if os.getenv("GOOGLE_API_KEY"):
+        return "gemini", "gemini-2.0-flash"
+    if os.getenv("ANTHROPIC_API_KEY"):
+        return "claude", "claude-sonnet-4-20250514"
+    if os.getenv("GROQ_API_KEY"):
+        return "groq", "llama-3.3-70b-versatile"
+    return "openai", "gpt-4o-mini"
 
 
 def _apply_performance_tier(settings: AppSettings) -> AppSettings:
-    tier = (settings.performance_device_tier or "mid").strip().lower()
-    if settings.performance_auto_tier:
-        tier = _detected_device_tier()
+    for provider_name, defaults in _default_stt_provider_configs().items():
+        settings.stt_providers.setdefault(provider_name, dict(defaults))
+
+    requested_tier = _normalize_tier(settings.performance_device_tier)
+    resources = _detect_hardware_resources()
+    resource_cap_tier = _max_tier_for_resources(resources)
+    tier = _detected_device_tier() if settings.performance_auto_tier else requested_tier
+    tier = _normalize_tier(tier)
+
+    if _tier_rank(tier) > _tier_rank(resource_cap_tier):
+        logger.warning(
+            "Downgrading performance tier from '%s' to '%s' due to hardware limits "
+            "(cpu=%s, ram=%.1fGB, vram=%s).",
+            tier,
+            resource_cap_tier,
+            resources.get("cpu_count"),
+            float(resources.get("ram_gb") or 0.0),
+            "unknown" if resources.get("vram_gb") is None else f"{float(resources['vram_gb']):.1f}GB",
+        )
+        tier = resource_cap_tier
+
     profiles = {
-        "low": {"workers": 1, "queue": 8, "stage": 1, "chunk_mb": 1, "quality": "fast"},
-        "mid_low": {"workers": 1, "queue": 16, "stage": 1, "chunk_mb": 2, "quality": "balanced_low"},
-        "mid": {"workers": 1, "queue": 32, "stage": 2, "chunk_mb": 2, "quality": "balanced"},
-        "mid_high": {"workers": 2, "queue": 48, "stage": 3, "chunk_mb": 4, "quality": "balanced_high"},
-        "high": {"workers": 3, "queue": 64, "stage": 4, "chunk_mb": 8, "quality": "high"},
+        "low": {"workers": 1, "queue": 8, "stage": 1, "chunk_mb": 1, "quality": "fast", "ollama_concurrency": 1},
+        "mid_low": {"workers": 1, "queue": 16, "stage": 1, "chunk_mb": 2, "quality": "balanced_low", "ollama_concurrency": 1},
+        "mid": {"workers": 1, "queue": 32, "stage": 2, "chunk_mb": 2, "quality": "balanced", "ollama_concurrency": 1},
+        "mid_high": {"workers": 2, "queue": 48, "stage": 3, "chunk_mb": 4, "quality": "balanced_high", "ollama_concurrency": 2},
+        "high": {"workers": 3, "queue": 64, "stage": 4, "chunk_mb": 8, "quality": "high", "ollama_concurrency": 3},
     }
     profile = profiles.get(tier, profiles["mid"])
     settings.performance_device_tier = tier
@@ -395,16 +572,59 @@ def _apply_performance_tier(settings: AppSettings) -> AppSettings:
     settings.pipeline_stage_max_concurrency = max(1, int(profile["stage"]))
     settings.upload_chunk_size_mb = max(1, int(profile["chunk_mb"]))
     settings.processing_quality = str(profile["quality"])
+    settings.ollama_max_concurrency = max(1, int(profile["ollama_concurrency"]))
+    settings.pipeline_lightweight_mode = tier in {"low", "mid_low"}
+    settings.ollama_lightweight_mode = tier in {"low", "mid_low"}
 
     if tier == "low":
-        for name in ("faster_whisper", "whisper_cpp", "local_transformer"):
+        for name in _LOCAL_STT_PROVIDERS:
             if name in settings.stt_providers:
                 settings.stt_providers[name]["enabled"] = False
+        api_primary = _preferred_api_stt_provider(settings)
+        settings.stt_active_provider = api_primary
+        settings.stt_fallback_providers = [p for p in _API_STT_PROVIDERS if p != api_primary]
+        if api_primary in settings.stt_providers:
+            settings.stt_providers[api_primary]["enabled"] = True
+            settings.stt_providers[api_primary]["concurrency_limit"] = 4
+        llm_provider, llm_model = _preferred_api_llm_provider(settings)
+        settings.llm_provider = llm_provider
+        settings.llm_model = llm_model
+        if not settings.llm_api_key and llm_provider == "openai" and not os.getenv("OPENAI_API_KEY"):
+            logger.warning("Low-tier API-only summarization selected without OPENAI key; runtime should provide cloud key.")
     elif tier == "mid_low":
         if "faster_whisper" in settings.stt_providers:
-            settings.stt_providers["faster_whisper"]["model"] = "base"
+            settings.stt_providers["faster_whisper"]["enabled"] = True
+            settings.stt_providers["faster_whisper"]["model"] = "tiny"
             settings.stt_providers["faster_whisper"]["concurrency_limit"] = 1
-    elif tier in {"mid_high", "high"}:
+        settings.stt_active_provider = "faster_whisper"
+        settings.stt_fallback_providers = ["openai", "google", "whisper_cpp", "local_transformer"]
+        settings.llm_provider = "ollama"
+        settings.llm_model = "phi3:mini"
+    elif tier == "mid":
         if "faster_whisper" in settings.stt_providers:
-            settings.stt_providers["faster_whisper"]["concurrency_limit"] = 2 if tier == "mid_high" else 4
+            settings.stt_providers["faster_whisper"]["enabled"] = True
+            settings.stt_providers["faster_whisper"]["model"] = "medium"
+            settings.stt_providers["faster_whisper"]["concurrency_limit"] = 1
+        settings.stt_active_provider = "faster_whisper"
+        settings.stt_fallback_providers = ["openai", "google", "whisper_cpp", "local_transformer"]
+        settings.llm_provider = "ollama"
+        settings.llm_model = "qwen2.5:7b"
+    elif tier == "mid_high":
+        if "faster_whisper" in settings.stt_providers:
+            settings.stt_providers["faster_whisper"]["enabled"] = True
+            settings.stt_providers["faster_whisper"]["model"] = "large-v3"
+            settings.stt_providers["faster_whisper"]["concurrency_limit"] = 2
+        settings.stt_active_provider = "faster_whisper"
+        settings.stt_fallback_providers = ["openai", "google", "whisper_cpp", "local_transformer"]
+        settings.llm_provider = "ollama"
+        settings.llm_model = "llama3.1:8b"
+    elif tier == "high":
+        if "faster_whisper" in settings.stt_providers:
+            settings.stt_providers["faster_whisper"]["enabled"] = True
+            settings.stt_providers["faster_whisper"]["model"] = "large-v3"
+            settings.stt_providers["faster_whisper"]["concurrency_limit"] = 4
+        settings.stt_active_provider = "faster_whisper"
+        settings.stt_fallback_providers = ["openai", "google", "whisper_cpp", "local_transformer"]
+        settings.llm_provider = "ollama"
+        settings.llm_model = "qwen3:8b"
     return settings
