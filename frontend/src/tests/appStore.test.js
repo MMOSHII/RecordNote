@@ -23,6 +23,12 @@ describe('appStore – initial state', () => {
     expect(state.token).toBe('')
     expect(state.user).toBeNull()
     expect(state.historyCache).toEqual([])
+    expect(state.historySummaryCache).toEqual({
+      totalJobs: 0,
+      completedJobs: 0,
+      pendingJobs: 0,
+      recentJobs: []
+    })
     expect(state.historyDetailCache).toEqual({})
     expect(state.settings.provider).toBe('ollama')
     expect(state.settings.model).toBe('')
@@ -232,5 +238,39 @@ describe('appStore – localStorage persistence', () => {
 
     const saved = JSON.parse(localStorage.getItem('audio_pipeline_state_v3'))
     expect(saved.token).toBe('new-token')
+  })
+})
+
+describe('appStore – backend bootstrap state', () => {
+  it('tracks and clears the home bootstrap modal state', async () => {
+    const { state, beginBackendBootstrap, updateBackendBootstrap, finishBackendBootstrap } = await freshStore()
+
+    beginBackendBootstrap({
+      title: 'Preparing workspace',
+      message: 'Attempt 1',
+      attempt: 1,
+      maxAttempts: 20
+    })
+    expect(state.backendBootstrap).toEqual({
+      active: true,
+      title: 'Preparing workspace',
+      message: 'Attempt 1',
+      attempt: 1,
+      maxAttempts: 20
+    })
+
+    updateBackendBootstrap({ message: 'Attempt 2', attempt: 2 })
+    expect(state.backendBootstrap.message).toBe('Attempt 2')
+    expect(state.backendBootstrap.attempt).toBe(2)
+    expect(state.backendBootstrap.maxAttempts).toBe(20)
+
+    finishBackendBootstrap()
+    expect(state.backendBootstrap).toEqual({
+      active: false,
+      title: '',
+      message: '',
+      attempt: 0,
+      maxAttempts: 0
+    })
   })
 })

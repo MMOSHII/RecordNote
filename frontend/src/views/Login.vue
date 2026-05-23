@@ -188,26 +188,6 @@
     <p class="text-[11px] text-slate-400 text-center mt-5">{{ t('login.tokenNotice') }}</p>
     <TermsConditionsModal v-model="termsOpen" />
   </AuthPageCard>
-
-  <!-- Backend readiness popup -->
-  <teleport to="body">
-    <div
-      v-if="waitingBackend"
-      class="fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-live="polite"
-      aria-label="Backend is preparing"
-    >
-      <div class="bg-white rounded-2xl shadow-xl border border-slate-200 p-8 w-full max-w-sm flex flex-col items-center gap-5 text-center">
-        <AppSpinner size="w-12 h-12" color="text-indigo-500" />
-        <div>
-          <p class="text-base font-bold text-slate-800">Backend is preparing…</p>
-          <p class="text-sm text-slate-500 mt-1">{{ waitingMsg || 'Please wait while the server starts up.' }}</p>
-        </div>
-      </div>
-    </div>
-  </teleport>
 </template>
 
 <script setup>
@@ -218,8 +198,7 @@ import {
   isCapacitorNative,
   signInWithGoogleNative,
   loginBasic,
-  loginWithApiToken,
-  waitForRuntimeCapabilities
+  loginWithApiToken
 } from '../services/authService'
 import { env } from '../config/env'
 import { useI18n } from '../i18n/index.js'
@@ -230,12 +209,11 @@ import TermsConditionsModal from '../components/TermsConditionsModal.vue'
 
 const router = useRouter()
 const route = useRoute()
-const { state } = useAppStore()
+const store = useAppStore()
+const { state } = store
 const { t } = useI18n()
 const errorMsg = ref('')
 const loading = ref(false)
-const waitingBackend = ref(false)
-const waitingMsg = ref('')
 const tab = ref('basic')
 const identifier = ref('')
 const password = ref('')
@@ -249,21 +227,12 @@ const apiUrl = ref(state.settings.apiUrl || '')
 const GOOGLE_CLIENT_ID = env.googleClientId
 const isNative = isCapacitorNative()
 
-const ensureBackendReady = async () => {
-  waitingBackend.value = true
-  try {
-    const capability = await waitForRuntimeCapabilities({
-      maxAttempts: 20,
-      intervalMs: 1500,
-      onAttempt: ({ attempt, maxAttempts }) => {
-        waitingMsg.value = `Backend is preparing (${attempt}/${maxAttempts})...`
-      }
-    })
-    return capability
-  } finally {
-    waitingBackend.value = false
-    waitingMsg.value = ''
-  }
+const redirectToHome = () => {
+  store.beginBackendBootstrap({
+    title: t('home.preparingWorkspaceTitle'),
+    message: t('home.preparingWorkspaceDescription')
+  })
+  router.push('/')
 }
 
 // ---------------------------------------------------------------------------
@@ -272,26 +241,18 @@ const ensureBackendReady = async () => {
 const handleCredentialResponse = (response) => {
   ;(async () => {
     try {
-    state.token = response.credential
-    const parts = response.credential.split('.')
-    if (parts.length === 3) {
-      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))
-      state.user = {
-        name: payload.name || payload.email || t('login.userFallback'),
-        email: payload.email || '',
-        picture: payload.picture || ''
+      state.token = response.credential
+      const parts = response.credential.split('.')
+      if (parts.length === 3) {
+        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))
+        state.user = {
+          name: payload.name || payload.email || t('login.userFallback'),
+          email: payload.email || '',
+          picture: payload.picture || ''
+        }
       }
-    }
-    state.authMethod = 'oauth'
-      const capability = await ensureBackendReady()
-      if (!capability?.ready) {
-        errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
-        state.token = ''
-        state.user = null
-        state.authMethod = ''
-        return
-      }
-      router.push('/')
+      state.authMethod = 'oauth'
+      redirectToHome()
     } catch (e) {
       errorMsg.value = 'Failed to process login response. Please try again.'
       console.error('Login error:', e)
@@ -307,15 +268,7 @@ const handleNativeGoogleSignIn = async () => {
   errorMsg.value = ''
   try {
     await signInWithGoogleNative()
-    const capability = await ensureBackendReady()
-    if (!capability?.ready) {
-      errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
-      state.token = ''
-      state.user = null
-      state.authMethod = ''
-      return
-    }
-    router.push('/')
+    redirectToHome()
   } catch (e) {
     errorMsg.value = e.message || t('login.googleFailed')
     console.error('Native Google sign-in error:', e)
@@ -332,15 +285,7 @@ const handleBasicLogin = async () => {
   errorMsg.value = ''
   try {
     await loginBasic(identifier.value, password.value)
-    const capability = await ensureBackendReady()
-    if (!capability?.ready) {
-      errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
-      state.token = ''
-      state.user = null
-      state.authMethod = ''
-      return
-    }
-    router.push('/')
+    redirectToHome()
   } catch (e) {
     errorMsg.value = e.message || t('login.basicFailed')
   } finally {
@@ -357,19 +302,10 @@ const handleApiTokenLogin = async () => {
   try {
     state.settings.apiUrl = apiUrl.value.trim()
     loginWithApiToken(apiToken.value, apiDisplayName.value, apiEmail.value)
-    const capability = await ensureBackendReady()
-    if (!capability?.ready) {
-      errorMsg.value = state.capabilities.error || 'Backend is still preparing. Please try again in a moment.'
-      state.token = ''
-      state.user = null
-      state.authMethod = ''
-      return
-    }
-    router.push('/')
+    redirectToHome()
   } catch (e) {
     errorMsg.value = e.message || t('login.apiTokenInvalid')
   } finally {
-    waitingBackend.value = false
     loading.value = false
   }
 }

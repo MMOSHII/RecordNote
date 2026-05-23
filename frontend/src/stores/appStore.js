@@ -18,10 +18,33 @@ const state = reactive({
   user: savedState.user || null,
   authMethod: savedState.authMethod || '',
   historyCache: Array.isArray(savedState.historyCache) ? savedState.historyCache : [],
+  historySummaryCache:
+    savedState.historySummaryCache && typeof savedState.historySummaryCache === 'object'
+      ? {
+          totalJobs: Number(savedState.historySummaryCache.totalJobs) || 0,
+          completedJobs: Number(savedState.historySummaryCache.completedJobs) || 0,
+          pendingJobs: Number(savedState.historySummaryCache.pendingJobs) || 0,
+          recentJobs: Array.isArray(savedState.historySummaryCache.recentJobs)
+            ? savedState.historySummaryCache.recentJobs
+            : []
+        }
+      : {
+          totalJobs: 0,
+          completedJobs: 0,
+          pendingJobs: 0,
+          recentJobs: []
+        },
   historyDetailCache:
     savedState.historyDetailCache && typeof savedState.historyDetailCache === 'object'
       ? savedState.historyDetailCache
       : {},
+  backendBootstrap: {
+    active: false,
+    title: '',
+    message: '',
+    attempt: 0,
+    maxAttempts: 0
+  },
   settings: {
     provider: savedState.settings?.provider || 'ollama',
     model: savedState.settings?.model || '',
@@ -82,7 +105,20 @@ const logout = () => {
   state.user = null
   state.authMethod = ''
   state.historyCache = []
+  state.historySummaryCache = {
+    totalJobs: 0,
+    completedJobs: 0,
+    pendingJobs: 0,
+    recentJobs: []
+  }
   state.historyDetailCache = {}
+  state.backendBootstrap = {
+    active: false,
+    title: '',
+    message: '',
+    attempt: 0,
+    maxAttempts: 0
+  }
   state.pipelineUi = {
     isOpen: false,
     isMinimized: false
@@ -126,6 +162,37 @@ const clearPipeline = () => {
     startedAt: null,
     completedAt: null,
     stageTimings: {}
+  }
+}
+
+const beginBackendBootstrap = ({ title = '', message = '', attempt = 0, maxAttempts = 0 } = {}) => {
+  state.backendBootstrap = {
+    active: true,
+    title,
+    message,
+    attempt,
+    maxAttempts
+  }
+}
+
+const updateBackendBootstrap = ({ title, message, attempt, maxAttempts } = {}) => {
+  state.backendBootstrap = {
+    ...state.backendBootstrap,
+    active: true,
+    title: title ?? state.backendBootstrap.title,
+    message: message ?? state.backendBootstrap.message,
+    attempt: attempt ?? state.backendBootstrap.attempt,
+    maxAttempts: maxAttempts ?? state.backendBootstrap.maxAttempts
+  }
+}
+
+const finishBackendBootstrap = () => {
+  state.backendBootstrap = {
+    active: false,
+    title: '',
+    message: '',
+    attempt: 0,
+    maxAttempts: 0
   }
 }
 
@@ -174,6 +241,9 @@ export const useAppStore = () => ({
   state,
   logout,
   clearPipeline,
+  beginBackendBootstrap,
+  updateBackendBootstrap,
+  finishBackendBootstrap,
   openPipelineModal,
   closePipelineModal,
   togglePipelineMinimized,

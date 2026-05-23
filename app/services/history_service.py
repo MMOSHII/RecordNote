@@ -64,6 +64,14 @@ class HistoryService:
 
         return detect_dominant_language(json_path)
 
+    @staticmethod
+    def _extract_status_string(status: Any) -> str:
+        if isinstance(status, str):
+            return status
+        if isinstance(status, dict):
+            return str(status.get("visualize") or status.get("summarize") or status.get("transcribe") or "unknown")
+        return "unknown"
+
     def delete_jobs(self, *, user_id: str, folder_names: list[str]) -> Dict[str, Any]:
         if not folder_names:
             raise HTTPException(status_code=400, detail="folder_names must not be empty.")
@@ -82,7 +90,11 @@ class HistoryService:
     def list_history(self, *, user_id: str, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
         user_root = safe_join(self._config_service.snapshot().base_dir, user_id)
         if not os.path.exists(user_root):
-            return {"jobs": [], "pagination": {"page": page, "page_size": page_size, "total": 0}}
+            return {
+                "jobs": [],
+                "pagination": {"page": page, "page_size": page_size, "total": 0, "has_next": False},
+                "summary": {"total_jobs": 0, "completed_jobs": 0, "pending_jobs": 0, "recent_jobs": []},
+            }
         jobs: list[Dict[str, Any]] = []
         for folder in sorted(os.listdir(user_root), reverse=True):
             job_dir = os.path.join(user_root, folder)
@@ -97,6 +109,10 @@ class HistoryService:
             except Exception:
                 continue
         total = len(jobs)
+        completed_jobs = sum(
+            1 for job in jobs if self._extract_status_string(job.get("status")).lower() in {"done", "completed"}
+        )
+        pending_jobs = sum(1 for job in jobs if self._extract_status_string(job.get("status")).lower() == "pending")
         start = (page - 1) * page_size
         end = start + page_size
         return {
@@ -106,6 +122,12 @@ class HistoryService:
                 "page_size": page_size,
                 "total": total,
                 "has_next": end < total,
+            },
+            "summary": {
+                "total_jobs": total,
+                "completed_jobs": completed_jobs,
+                "pending_jobs": pending_jobs,
+                "recent_jobs": jobs[:5],
             },
         }
 
