@@ -1,7 +1,8 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { useAppStore } from '../stores/appStore'
 import { updateSeoForRoute } from '../services/seo'
-import { validateRuntimeCapabilities } from '../services/authService'
+import { isNativeOffline, validateRuntimeCapabilities } from '../services/authService'
+import { canBypassCapabilityCheck } from './offlineAccess'
 
 const routes = [
   {
@@ -84,6 +85,9 @@ router.beforeEach(async (to) => {
     return '/'
   }
   if (to.meta.requiresAuth && state.token) {
+    if (canBypassCapabilityCheck(to.path, isNativeOffline())) {
+      return true
+    }
     if (to.path === '/') {
       return true
     }

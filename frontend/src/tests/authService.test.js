@@ -29,6 +29,29 @@ describe('isCapacitorNative()', () => {
   })
 })
 
+describe('isNativeOffline()', () => {
+  afterEach(() => {
+    delete window.Capacitor
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true })
+  })
+
+  it('returns true for native app when navigator is offline', async () => {
+    window.Capacitor = { isNativePlatform: () => true }
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true })
+    vi.resetModules()
+    const { isNativeOffline } = await import('../services/authService.js')
+    expect(isNativeOffline()).toBe(true)
+  })
+
+  it('returns false for web even if navigator is offline', async () => {
+    window.Capacitor = { isNativePlatform: () => false }
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true })
+    vi.resetModules()
+    const { isNativeOffline } = await import('../services/authService.js')
+    expect(isNativeOffline()).toBe(false)
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Helpers shared across basic-auth tests
 // ---------------------------------------------------------------------------

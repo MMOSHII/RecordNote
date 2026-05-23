@@ -178,7 +178,8 @@ export default {
     translate: 'Translate',
     translating: 'Translating…',
     downloadTranslation: 'Download',
-    availableIn: 'Available in'
+    availableIn: 'Available in',
+    offlineDetailMode: 'Offline mode: displaying saved job detail from this device.'
   },
   settings: {
     title: 'Settings',

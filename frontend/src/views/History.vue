@@ -485,6 +485,7 @@ const syncSingleHistoryDetail = async (job) => {
     chatMessages: chatbotHistoryResult.status === 'fulfilled'
       ? normalizeChatHistoryPayload(chatbotHistoryResult.value)
       : normalizeChatHistoryPayload(existing?.chatMessages),
+    manifest: jobDetail || existing?.manifest || null,
     manifestUpdatedAt,
     updatedAt: new Date().toISOString()
   }
