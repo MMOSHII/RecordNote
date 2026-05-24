@@ -9,7 +9,6 @@ from app.schemas.auth import (
 )
 from app.schemas.pipeline import (
     BaseJobRequest,
-    BaseTokenRequest,
     LLMProviderFields,
     ChatMessage,
     ChatbotMessageRequest,
@@ -40,7 +39,6 @@ from app.schemas.stt_provider_schema import (
 
 __all__ = [
     "BaseJobRequest",
-    "BaseTokenRequest",
     "LLMProviderFields",
     "ChangePasswordRequest",
     "DeleteAccountRequest",
