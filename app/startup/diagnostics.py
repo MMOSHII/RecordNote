@@ -19,7 +19,7 @@ class StartupLogger:
         }
         if data:
             payload.update(data)
-        line = json.dumps(payload, ensure_ascii=False)
+        line = json.dumps(payload, ensure_ascii=False, default=str)
         print(line, flush=True)
 
     def step(self, message: str, **data: Any) -> None:

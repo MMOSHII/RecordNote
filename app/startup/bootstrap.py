@@ -42,7 +42,16 @@ class BootstrapManager:
             self.logger.error(error)
         return {
             "env_path": env_path,
-            "settings": settings,
+            "settings": sanitize_environment_summary(
+                {
+                    "app_env": settings.app_env,
+                    "base_dir": settings.base_dir,
+                    "auth_db_path": settings.auth_db_path,
+                    "llm_provider": settings.llm_provider,
+                    "stt_active_provider": settings.stt_active_provider,
+                    "log_file_path": settings.log_file_path,
+                }
+            ),
             "paths": [str(path) for path in paths],
             "writable_ok": not writable_errors,
             "writable_errors": writable_errors,
