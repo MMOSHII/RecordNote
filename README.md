@@ -240,14 +240,28 @@ ESTIMATE_SUMMARIZE_OLLAMA_RATE=30
 
 ## Running the Server
 
+Recommended one-command startup:
+
 ```bash
-uvicorn main:app --host 0.0.0.0 --port 8000
+python main.py
 ```
 
-Production example:
+Useful startup modes:
 
 ```bash
-uvicorn main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips='*'
+python main.py --setup
+python main.py --healthcheck
+python main.py --diagnostics
+python main.py --dev
+python main.py --prod
+python main.py --backend-only
+python main.py --frontend-only
+```
+
+Direct Uvicorn launch is still supported:
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
 The interactive API documentation is available at:
