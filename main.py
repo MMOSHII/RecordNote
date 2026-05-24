@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
-import auth
+from app import auth
 from app.api.dependencies import get_auth_service, get_model_registry_service
 from app.api.routes import ALL_ROUTERS
 from app.core.cors import build_cors_config

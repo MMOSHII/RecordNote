@@ -62,7 +62,7 @@ class AuthService:
             if not safe_id:
                 raise HTTPException(status_code=500, detail="Invalid API token user_id configuration.")
             return safe_id
-        import auth
+        from app import auth
 
         try:
             raw_id = auth.resolve_user_id(token, google_client_id=self._config_service.snapshot().google_client_id)
