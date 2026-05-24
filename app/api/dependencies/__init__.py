@@ -1,3 +1,4 @@
+from app.api.dependencies.auth import get_authenticated_user_id
 from app.api.dependencies.services import (
     get_ai_pipeline_orchestrator_service,
     get_auth_db,
@@ -27,6 +28,7 @@ from app.api.dependencies.services import (
 __all__ = [
     "get_auth_db",
     "get_ai_pipeline_orchestrator_service",
+    "get_authenticated_user_id",
     "get_auth_service",
     "get_capability_validation_service",
     "get_chatbot_service",
@@ -49,4 +51,3 @@ __all__ = [
     "get_webhook_service",
     "get_google_auth_service",
 ]
-

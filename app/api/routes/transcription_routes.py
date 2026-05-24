@@ -8,13 +8,12 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import (
     get_ai_pipeline_orchestrator_service,
-    get_auth_service,
+    get_authenticated_user_id,
     get_processing_lock_service,
     get_transcription_service,
 )
 from app.schemas import ParallelPipelineRequest, RetranscribeRequest, SaveTranscriptRequest
 from app.services.ai_pipeline_orchestrator_service import AIPipelineOrchestratorService
-from app.services.auth_service import AuthService
 from app.services.processing_lock_service import ProcessingLockService
 from app.services.transcription_service import TranscriptionService
 
@@ -25,14 +24,12 @@ router = APIRouter(prefix="/api/v1", tags=["transcription"])
 async def transcribe_audio(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    google_token: str = Form(...),
     transcribe_lang: str = Form(None),
     webhook_url: Optional[str] = Form(None),
-    auth_service: AuthService = Depends(get_auth_service),
+    user_id: str = Depends(get_authenticated_user_id),
     service: TranscriptionService = Depends(get_transcription_service),
     processing_lock: ProcessingLockService = Depends(get_processing_lock_service),
 ):
-    user_id = auth_service.resolve_user(google_token)
     result = await processing_lock.run_with_lock(
         user_id=user_id,
         job_type="transcribe",
@@ -51,11 +48,10 @@ async def transcribe_audio(
 @router.post("/retranscribe")
 async def retranscribe_audio(
     req: RetranscribeRequest,
-    auth_service: AuthService = Depends(get_auth_service),
+    user_id: str = Depends(get_authenticated_user_id),
     service: TranscriptionService = Depends(get_transcription_service),
     processing_lock: ProcessingLockService = Depends(get_processing_lock_service),
 ):
-    user_id = auth_service.resolve_user(req.google_token)
     result = await processing_lock.run_with_lock(
         user_id=user_id,
         job_type="transcribe",
@@ -73,10 +69,9 @@ async def retranscribe_audio(
 @router.post("/transcript/save")
 async def save_transcript(
     req: SaveTranscriptRequest,
-    auth_service: AuthService = Depends(get_auth_service),
+    user_id: str = Depends(get_authenticated_user_id),
     service: TranscriptionService = Depends(get_transcription_service),
 ):
-    user_id = auth_service.resolve_user(req.google_token)
     result = await run_in_threadpool(
         service.save_transcript,
         user_id=user_id,
@@ -90,11 +85,10 @@ async def save_transcript(
 @router.post("/pipeline/parallel")
 async def run_parallel_pipeline(
     req: ParallelPipelineRequest,
-    auth_service: AuthService = Depends(get_auth_service),
+    user_id: str = Depends(get_authenticated_user_id),
     service: AIPipelineOrchestratorService = Depends(get_ai_pipeline_orchestrator_service),
     processing_lock: ProcessingLockService = Depends(get_processing_lock_service),
 ):
-    user_id = auth_service.resolve_user(req.google_token)
     result = await processing_lock.run_with_lock(
         user_id=user_id,
         job_type="pipeline_parallel",
@@ -118,9 +112,7 @@ async def run_parallel_pipeline(
 
 @router.get("/pipeline/parallel/status")
 async def get_parallel_pipeline_status(
-    google_token: str,
-    auth_service: AuthService = Depends(get_auth_service),
+    _: str = Depends(get_authenticated_user_id),
     service: AIPipelineOrchestratorService = Depends(get_ai_pipeline_orchestrator_service),
 ):
-    auth_service.resolve_user(google_token)
     return JSONResponse(status_code=200, content=await service.status())

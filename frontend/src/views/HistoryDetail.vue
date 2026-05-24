@@ -256,14 +256,14 @@
                 Summary
               </h2>
               <div class="flex gap-2">
-                <a :href="downloadUrl('summary_txt')" download class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
+                <button @click="downloadArtifactFor('summary_txt')" class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                   TXT
-                </a>
-                <a :href="downloadUrl('summary_html')" download class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
+                </button>
+                <button @click="downloadArtifactFor('summary_html')" class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                   HTML
-                </a>
+                </button>
               </div>
             </div>
             <article
@@ -329,10 +329,10 @@
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 Export JSON
               </button>
-              <a v-if="detail.transcript" :href="downloadUrl('transcript_txt')" download class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
+              <button v-if="detail.transcript" @click="downloadArtifactFor('transcript_txt')" class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 TXT
-              </a>
+              </button>
             </div>
           </div>
 
@@ -568,7 +568,7 @@
               <svg class="w-3.5 h-3.5 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072M12 9.5v5m-3.536-6.036a5 5 0 000 7.072"/></svg>
               Audio Source
             </h3>
-            <audio controls class="w-full rounded-xl" :src="downloadUrl('audio')" />
+            <audio controls class="w-full rounded-xl" :src="audioSourceUrl" />
           </div>
 
           <!-- Speaker timeline image -->
@@ -578,12 +578,12 @@
                 <svg class="w-3.5 h-3.5 text-purple-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/></svg>
                 Speaker Timeline
               </h3>
-              <a :href="downloadUrl('image')" download class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
+              <button @click="downloadArtifactFor('image')" class="inline-flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 font-semibold transition bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 PNG
-              </a>
+              </button>
             </div>
-            <img :src="downloadUrl('image')" class="w-full rounded-xl border border-slate-200" alt="Speaker timeline visualization" @error="$event.target.style.display = 'none'" />
+            <img :src="timelineImageUrl" class="w-full rounded-xl border border-slate-200" alt="Speaker timeline visualization" @error="$event.target.style.display = 'none'" />
           </div>
 
           <!-- Translate outputs -->
@@ -682,7 +682,7 @@ import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import { getJob, getDownloadUrl, fetchDownloadText, fetchDownloadJson, summarizeJob, visualizeJob, translateJob, saveTranscript, generateFlashcards, createShareLink, revokeShareLink, fetchHistoryArtifactsParallel, GET_CACHE_TTL_MS } from '../services/api'
+import { getJob, createDownloadObjectUrl, downloadArtifact, fetchDownloadText, fetchDownloadJson, summarizeJob, visualizeJob, translateJob, saveTranscript, generateFlashcards, createShareLink, revokeShareLink, fetchHistoryArtifactsParallel, GET_CACHE_TTL_MS } from '../services/api'
 import { normalizeFlashcardsPayload, normalizeChatHistoryPayload } from '../services/historyArtifacts'
 import { createRequestCanceller } from '../services/httpClient'
 import { useAppStore } from '../stores/appStore'
@@ -832,6 +832,9 @@ const transcriptSaveLoading = ref(false)
 const transcriptSaveError = ref('')
 const transcriptDirty = ref(false)
 const transcriptEditVersion = ref(0)
+const audioSourceUrl = ref('')
+const timelineImageUrl = ref('')
+let actionAssetRequestId = 0
 let transcriptSaveTimer = null
 
 // --- Translate state ---
@@ -1278,9 +1281,11 @@ const saveCachedDetail = () => {
 const loadDetail = async () => {
   if (!folderName.value) return
   const signal = requestCanceller.nextSignal('detail-load')
+  actionAssetRequestId += 1
   loading.value = true
   error.value = ''
   resetDetailState()
+  resetActionAssetUrls()
   const cached = getCachedDetail(folderName.value)
   if (cached) applyCachedDetail(cached)
   if (nativeApp && typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1365,6 +1370,9 @@ const loadDetail = async () => {
     // Save original content for the language switcher (shallow copy with _id intact)
     originalDetail.value = { summary: detail.value.summary, transcript: detail.value.transcript }
     originalTranscriptData.value = transcriptData.value.map(item => ({ ...item }))
+    if (activeTab.value === 'actions') {
+      await refreshActionAssetUrls()
+    }
 
   } catch (err) {
     if (signal.aborted) return
@@ -1494,8 +1502,51 @@ const runTranslateDetail = async () => {
   }
 }
 
-// Audio is never translated, so always serve the original audio file regardless of the selected lang pair.
-const downloadUrl = (fileType) => getDownloadUrl(folderName.value, fileType, fileType === 'audio' ? null : selectedLangPair.value)
+const revokeObjectUrl = (urlRef) => {
+  if (urlRef.value?.startsWith('blob:')) URL.revokeObjectURL(urlRef.value)
+  urlRef.value = ''
+}
+
+const resetActionAssetUrls = () => {
+  revokeObjectUrl(audioSourceUrl)
+  revokeObjectUrl(timelineImageUrl)
+}
+
+const refreshActionAssetUrls = async () => {
+  const requestId = ++actionAssetRequestId
+  resetActionAssetUrls()
+  if (activeTab.value !== 'actions' || !folderName.value) return
+
+  const audioPromise = createDownloadObjectUrl(folderName.value, 'audio', {
+    errorLabel: 'Failed to load audio',
+    timeoutMs: 30000
+  })
+  const imagePromise = manifest.value?.files?.timeline_png
+    ? createDownloadObjectUrl(folderName.value, 'image', {
+        errorLabel: 'Failed to load visualization',
+        timeoutMs: 30000
+      })
+    : Promise.resolve('')
+
+  const [audioResult, imageResult] = await Promise.allSettled([audioPromise, imagePromise])
+  if (requestId !== actionAssetRequestId) {
+    if (audioResult.status === 'fulfilled' && audioResult.value?.startsWith('blob:')) URL.revokeObjectURL(audioResult.value)
+    if (imageResult.status === 'fulfilled' && imageResult.value?.startsWith('blob:')) URL.revokeObjectURL(imageResult.value)
+    return
+  }
+  audioSourceUrl.value = audioResult.status === 'fulfilled' ? audioResult.value : ''
+  timelineImageUrl.value = imageResult.status === 'fulfilled' ? imageResult.value : ''
+}
+
+const downloadArtifactFor = async (fileType) => {
+  if (!folderName.value) return
+  const langPair = fileType === 'audio' || fileType === 'image' ? null : selectedLangPair.value
+  await downloadArtifact(folderName.value, fileType, {
+    langPair,
+    errorLabel: 'Download failed',
+    timeoutMs: 30000
+  })
+}
 
 const switchToTranslation = async (langPair) => {
   selectedLangPair.value = langPair
@@ -1562,9 +1613,15 @@ const switchToTranslation = async (langPair) => {
 
 onBeforeUnmount(() => {
   requestCanceller.clearAll()
+  resetActionAssetUrls()
 })
 
 watch(() => route.params.folderName, loadDetail, { immediate: true })
+watch(activeTab, (tab) => {
+  if (tab === 'actions') {
+    refreshActionAssetUrls()
+  }
+})
 
 // After load, auto-navigate to Transcript tab when no summary is available
 watch(loading, (isLoading) => {

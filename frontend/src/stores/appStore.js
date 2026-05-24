@@ -231,12 +231,6 @@ const isTokenNearExpiry = (withinMs = 7 * 24 * 60 * 60 * 1000) => {
   return Date.now() >= state.tokenExpiresAt - withinMs
 }
 
-const getAuthUrl = (endpoint) => {
-  const token = encodeURIComponent(state.token)
-  const sep = endpoint.includes('?') ? '&' : '?'
-  return `${getBaseUrl()}${endpoint}${sep}google_token=${token}`
-}
-
 export const useAppStore = () => ({
   state,
   logout,
@@ -248,7 +242,6 @@ export const useAppStore = () => ({
   closePipelineModal,
   togglePipelineMinimized,
   getBaseUrl,
-  getAuthUrl,
   isTokenExpired,
   isTokenNearExpiry
 })

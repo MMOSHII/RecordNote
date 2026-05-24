@@ -9,12 +9,7 @@ from pydantic import BaseModel, Field
 # Base request models – common field groups shared across pipeline endpoints
 # ---------------------------------------------------------------------------
 
-class BaseTokenRequest(BaseModel):
-    """Any request that requires user authentication via google_token."""
-    google_token: str
-
-
-class BaseJobRequest(BaseTokenRequest):
+class BaseJobRequest(BaseModel):
     """Base for requests that operate on a specific job folder."""
     folder_name: str
     file_name: str
@@ -50,7 +45,7 @@ class SaveTranscriptRequest(BaseJobRequest):
     transcript_data: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-class DeleteJobsRequest(BaseTokenRequest):
+class DeleteJobsRequest(BaseModel):
     folder_names: List[str]
 
 
@@ -62,14 +57,14 @@ class RetranscribeRequest(BaseJobRequest):
     transcribe_lang: Optional[str] = None
 
 
-class ChunkedUploadInitRequest(BaseTokenRequest):
+class ChunkedUploadInitRequest(BaseModel):
     filename: str
     total_chunks: int
     file_size: Optional[int] = None
     transcribe_lang: Optional[str] = None
 
 
-class ChunkedUploadCompleteRequest(BaseTokenRequest):
+class ChunkedUploadCompleteRequest(BaseModel):
     upload_id: str
     transcribe_lang: Optional[str] = None
     webhook_url: Optional[str] = None
@@ -99,18 +94,16 @@ class ParallelPipelineRequest(BaseJobRequest, LLMProviderFields):
 
 
 class ChatbotMessageRequest(LLMProviderFields):
-    google_token: Optional[str] = None
     session_id: Optional[str] = None
     question: str = Field(min_length=1, max_length=5000)
     context_window_chars: Optional[int] = Field(default=None, ge=1000, le=100000)
 
 
 class ChatbotSessionCreateRequest(BaseModel):
-    google_token: Optional[str] = None
     title: Optional[str] = Field(default=None, max_length=120)
 
 
-class ShareCreateRequest(BaseTokenRequest):
+class ShareCreateRequest(BaseModel):
     folder_name: str
     expires_in_hours: Optional[int] = Field(default=None, ge=1, le=24 * 30)
 

@@ -29,12 +29,6 @@ vi.mock('../stores/appStore.js', () => {
       getBaseUrl: () => {
         const url = state.settings.apiUrl.trim()
         return url.endsWith('/') ? url.slice(0, -1) : url
-      },
-      getAuthUrl: (endpoint) => {
-        const base = state.settings.apiUrl.trim().replace(/\/$/, '')
-        const token = encodeURIComponent(state.token)
-        const sep = endpoint.includes('?') ? '&' : '?'
-        return `${base}${endpoint}${sep}google_token=${token}`
       }
     })
   }
@@ -78,7 +72,6 @@ describe('summarizeJob', () => {
     expect(url).toBe('https://api.example.com/api/v1/summarize')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_name).toBe('job_1')
     expect(body.file_name).toBe('audio.mp3')
     expect(body.provider).toBe('ollama')
@@ -185,10 +178,9 @@ describe('getHistory', () => {
 })
 
 describe('getDownloadUrl', () => {
-  it('builds a download URL with google_token for a given folder and file type', async () => {
+  it('builds a download URL for a given folder and file type', async () => {
     const url = api.getDownloadUrl('job_1', 'transcript_txt')
     expect(url).toContain('/api/v1/download/job_1/transcript_txt')
-    expect(url).toContain('google_token=test-token')
   })
 
   it('URL-encodes special characters in folder names', async () => {
@@ -201,7 +193,6 @@ describe('getDownloadUrl', () => {
     const url = api.getDownloadUrl('job_1', 'summary_txt', 'indonesian_to_english')
     expect(url).toContain('/api/v1/download/job_1/summary_txt')
     expect(url).toContain('lang_pair=indonesian_to_english')
-    expect(url).toContain('google_token=test-token')
   })
 
   it('does not append lang_pair when null', async () => {
@@ -222,7 +213,6 @@ describe('initChunkedUpload', () => {
     expect(url).toBe('https://api.example.com/api/v1/upload/init')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.filename).toBe('audio.mp3')
     expect(body.total_chunks).toBe(5)
     expect(body.file_size).toBe(10485760)
@@ -297,7 +287,6 @@ describe('completeChunkedUpload', () => {
     expect(url).toBe('https://api.example.com/api/v1/upload/complete')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.upload_id).toBe('up_abc')
     expect(body.transcribe_lang).toBe('en')
     expect(data).toEqual(result)
@@ -328,7 +317,6 @@ describe('deleteJobs', () => {
     expect(url).toBe('https://api.example.com/api/v1/history/delete')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_names).toEqual(['job_1', 'job_2'])
     expect(data).toEqual(result)
   })
@@ -358,7 +346,6 @@ describe('retranscribeJob', () => {
     expect(url).toBe('https://api.example.com/api/v1/retranscribe')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_name).toBe('job_1')
     expect(body.file_name).toBe('audio')
     expect(body.transcribe_lang).toBe('en')
@@ -389,7 +376,6 @@ describe('translateJob', () => {
     expect(url).toBe('https://api.example.com/api/v1/translate')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_name).toBe('job_1')
     expect(body.file_name).toBe('audio')
     expect(body.source_language).toBe('Indonesian')
@@ -426,7 +412,6 @@ describe('saveTranscript', () => {
     expect(url).toBe('https://api.example.com/api/v1/transcript/save')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_name).toBe('job_1')
     expect(body.file_name).toBe('audio')
     expect(body.transcript_data).toEqual(transcriptData)
@@ -457,7 +442,6 @@ describe('generateFlashcards', () => {
     expect(url).toBe('https://api.example.com/api/v1/flashcards')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_name).toBe('job_1')
     expect(body.file_name).toBe('audio')
     expect(body.count).toBe(5)
@@ -498,7 +482,6 @@ describe('sendChatMessage', () => {
     expect(url).toBe('https://api.example.com/api/v1/chat')
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
-    expect(body.google_token).toBe('test-token')
     expect(body.folder_name).toBe('job_1')
     expect(body.file_name).toBe('audio')
     expect(body.question).toBe('What is discussed?')
@@ -537,7 +520,6 @@ describe('share APIs', () => {
     expect(opts.method).toBe('POST')
     const body = JSON.parse(opts.body)
     expect(body.folder_name).toBe('job_1')
-    expect(body.google_token).toBe('test-token')
     expect(data).toEqual(result)
   })
 

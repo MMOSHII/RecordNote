@@ -200,32 +200,6 @@ describe('appStore – getBaseUrl()', () => {
   })
 })
 
-describe('appStore – getAuthUrl()', () => {
-  it('appends google_token with ? when endpoint has no query string', async () => {
-    const { state, getAuthUrl } = await freshStore()
-    state.settings.apiUrl = 'https://api.example.com'
-    state.token = 'mytoken'
-    const url = getAuthUrl('/api/v1/history')
-    expect(url).toBe('https://api.example.com/api/v1/history?google_token=mytoken')
-  })
-
-  it('appends google_token with & when endpoint already has a query string', async () => {
-    const { state, getAuthUrl } = await freshStore()
-    state.settings.apiUrl = 'https://api.example.com'
-    state.token = 'mytoken'
-    const url = getAuthUrl('/api/v1/job?foo=bar')
-    expect(url).toBe('https://api.example.com/api/v1/job?foo=bar&google_token=mytoken')
-  })
-
-  it('URL-encodes special characters in the token', async () => {
-    const { state, getAuthUrl } = await freshStore()
-    state.settings.apiUrl = 'https://api.example.com'
-    state.token = 'tok/en=value'
-    const url = getAuthUrl('/path')
-    expect(url).toContain('google_token=tok%2Fen%3Dvalue')
-  })
-})
-
 describe('appStore – localStorage persistence', () => {
   it('persists state changes to localStorage reactively', async () => {
     const { state } = await freshStore()
