@@ -4,9 +4,8 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.api.dependencies import get_auth_service, get_processing_lock_service, get_translation_service
+from app.api.dependencies import get_authenticated_user_id, get_processing_lock_service, get_translation_service
 from app.schemas import TranslateRequest
-from app.services.auth_service import AuthService
 from app.services.processing_lock_service import ProcessingLockService
 from app.services.translation_service import TranslationService
 
@@ -16,11 +15,10 @@ router = APIRouter(prefix="/api/v1", tags=["translation"])
 @router.post("/translate")
 async def translate_outputs(
     req: TranslateRequest,
-    auth_service: AuthService = Depends(get_auth_service),
+    user_id: str = Depends(get_authenticated_user_id),
     service: TranslationService = Depends(get_translation_service),
     processing_lock: ProcessingLockService = Depends(get_processing_lock_service),
 ):
-    user_id = auth_service.resolve_user(req.google_token)
     result = await processing_lock.run_with_lock(
         user_id=user_id,
         job_type="translate",

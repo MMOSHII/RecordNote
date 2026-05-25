@@ -5,6 +5,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 // Because the store is a module-level singleton we simply manipulate state.
 let useAppStore
 
+beforeEach(() => {
+  vi.unstubAllEnvs()
+})
+
 async function freshStore(savedState = null) {
   if (savedState !== null) {
     localStorage.setItem('audio_pipeline_state_v3', JSON.stringify(savedState))
@@ -18,6 +22,13 @@ async function freshStore(savedState = null) {
 }
 
 describe('appStore – initial state', () => {
+  it('falls back to VITE_API_BASE_URL when persisted apiUrl is empty', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000')
+    const { state, getBaseUrl } = await freshStore({ settings: { apiUrl: '' } })
+    expect(state.settings.apiUrl).toBe('http://localhost:8000')
+    expect(getBaseUrl()).toBe('http://localhost:8000')
+  })
+
   it('uses defaults when localStorage is empty', async () => {
     const { state } = await freshStore()
     expect(state.token).toBe('')
@@ -198,31 +209,12 @@ describe('appStore – getBaseUrl()', () => {
     state.settings.apiUrl = ''
     expect(getBaseUrl()).toBe('')
   })
-})
 
-describe('appStore – getAuthUrl()', () => {
-  it('appends google_token with ? when endpoint has no query string', async () => {
-    const { state, getAuthUrl } = await freshStore()
-    state.settings.apiUrl = 'https://api.example.com'
-    state.token = 'mytoken'
-    const url = getAuthUrl('/api/v1/history')
-    expect(url).toBe('https://api.example.com/api/v1/history?google_token=mytoken')
-  })
-
-  it('appends google_token with & when endpoint already has a query string', async () => {
-    const { state, getAuthUrl } = await freshStore()
-    state.settings.apiUrl = 'https://api.example.com'
-    state.token = 'mytoken'
-    const url = getAuthUrl('/api/v1/job?foo=bar')
-    expect(url).toBe('https://api.example.com/api/v1/job?foo=bar&google_token=mytoken')
-  })
-
-  it('URL-encodes special characters in the token', async () => {
-    const { state, getAuthUrl } = await freshStore()
-    state.settings.apiUrl = 'https://api.example.com'
-    state.token = 'tok/en=value'
-    const url = getAuthUrl('/path')
-    expect(url).toContain('google_token=tok%2Fen%3Dvalue')
+  it('falls back to VITE_API_BASE_URL when apiUrl is blank at runtime', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000')
+    const { state, getBaseUrl } = await freshStore()
+    state.settings.apiUrl = '   '
+    expect(getBaseUrl()).toBe('http://localhost:8000')
   })
 })
 

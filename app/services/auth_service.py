@@ -62,7 +62,7 @@ class AuthService:
             if not safe_id:
                 raise HTTPException(status_code=500, detail="Invalid API token user_id configuration.")
             return safe_id
-        import auth
+        from app import auth
 
         try:
             raw_id = auth.resolve_user_id(token, google_client_id=self._config_service.snapshot().google_client_id)
@@ -73,11 +73,17 @@ class AuthService:
             raise HTTPException(status_code=401, detail="Invalid user identity.")
         return safe_id
 
+    @staticmethod
+    def extract_bearer_token(authorization: Optional[str]) -> str:
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        token = authorization[7:].strip()
+        if not token:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        return token
+
     def resolve_user_from_auth(self, google_token: Optional[str] = None, authorization: Optional[str] = None) -> str:
-        bearer_token = ""
-        if authorization and authorization.startswith("Bearer "):
-            bearer_token = authorization[7:].strip()
-        token = bearer_token or (google_token or "").strip()
+        token = self.extract_bearer_token(authorization) if authorization is not None else (google_token or "").strip()
         if not token:
             raise HTTPException(status_code=401, detail="Authentication required.")
         return self.resolve_user(token)

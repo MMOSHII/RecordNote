@@ -75,33 +75,35 @@ def _make_app() -> FastAPI:
 def test_chatbot_endpoints_support_session_lifecycle():
     client = TestClient(_make_app())
 
-    create_session = client.post("/api/v1/chat/job_1/session", json={"google_token": "token-ok", "title": "Deep Dive"})
+    auth = {"Authorization": "Bearer token-ok"}
+    create_session = client.post("/api/v1/chat/job_1/session", json={"title": "Deep Dive"}, headers=auth)
     assert create_session.status_code == 200
     assert create_session.json()["session_id"] == "s2"
 
-    sessions = client.get("/api/v1/chat/job_1/sessions", params={"google_token": "token-ok"})
+    sessions = client.get("/api/v1/chat/job_1/sessions", headers=auth)
     assert sessions.status_code == 200
     assert isinstance(sessions.json()["sessions"], list)
 
     message = client.post(
         "/api/v1/chat/job_1/message",
-        json={"google_token": "token-ok", "session_id": "s1", "question": "Summarize this"},
+        json={"session_id": "s1", "question": "Summarize this"},
+        headers=auth,
     )
     assert message.status_code == 200
     assert message.json()["answer"] == "stub-answer"
 
-    session = client.get("/api/v1/chat/session/s1", params={"google_token": "token-ok", "offset": 0, "limit": 1})
+    session = client.get("/api/v1/chat/session/s1?offset=0&limit=1", headers=auth)
     assert session.status_code == 200
     assert len(session.json()["messages"]) == 1
     assert session.json()["pagination"]["has_more"] is True
 
-    deleted = client.delete("/api/v1/chat/session/s1", params={"google_token": "token-ok"})
+    deleted = client.delete("/api/v1/chat/session/s1", headers=auth)
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
 
     renamed = client.patch(
         "/api/v1/chat/session/s1/rename",
-        params={"google_token": "token-ok"},
+        headers=auth,
         json={"title": "AI Research Discussion"},
     )
     assert renamed.status_code == 200
@@ -113,7 +115,8 @@ def test_chatbot_security_block_response_shape():
 
     blocked = client.post(
         "/api/v1/chat/job_1/message",
-        json={"google_token": "token-ok", "session_id": "s1", "question": "unsafe"},
+        json={"session_id": "s1", "question": "unsafe"},
+        headers={"Authorization": "Bearer token-ok"},
     )
     assert blocked.status_code == 422
     payload = blocked.json()

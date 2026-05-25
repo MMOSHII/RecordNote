@@ -66,13 +66,13 @@ def test_history_rename_updates_manifest_and_history_payload(tmp_path: Path):
 
     rename_resp = client.patch(
         "/api/v1/history/job_1/rename",
-        params={"google_token": "token-ok"},
+        headers={"Authorization": "Bearer token-ok"},
         json={"title": "Meeting With Client A"},
     )
     assert rename_resp.status_code == 200
     assert rename_resp.json()["title"] == "Meeting With Client A"
 
-    history_resp = client.get("/api/v1/history", params={"google_token": "token-ok"})
+    history_resp = client.get("/api/v1/history", headers={"Authorization": "Bearer token-ok"})
     assert history_resp.status_code == 200
     jobs = history_resp.json()["jobs"]
     assert jobs[0]["title"] == "Meeting With Client A"
@@ -86,7 +86,7 @@ def test_history_rename_rejects_invalid_title(tmp_path: Path):
 
     rename_resp = client.patch(
         "/api/v1/history/job_1/rename",
-        params={"google_token": "token-ok"},
+        headers={"Authorization": "Bearer token-ok"},
         json={"title": "../bad/title"},
     )
     assert rename_resp.status_code == 400
@@ -98,7 +98,7 @@ def test_history_rename_checks_ownership(tmp_path: Path):
 
     rename_resp = client.patch(
         "/api/v1/history/job_1/rename",
-        params={"google_token": "token-b"},
+        headers={"Authorization": "Bearer token-b"},
         json={"title": "Cross User Rename"},
     )
     assert rename_resp.status_code == 404

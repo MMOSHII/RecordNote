@@ -181,6 +181,11 @@ export async function requestText(url, options = {}) {
   return response.text()
 }
 
+export async function requestBlob(url, options = {}) {
+  const response = await requestRaw(url, options)
+  return response.blob()
+}
+
 export function createRequestCanceller() {
   const controllers = new Map()
 

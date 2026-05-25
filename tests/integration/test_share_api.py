@@ -76,7 +76,8 @@ def test_share_create_get_delete(tmp_path: Path):
 
     create_resp = client.post(
         "/api/v1/share/create",
-        json={"google_token": "token-ok", "folder_name": "job_1", "expires_in_hours": 2},
+        json={"folder_name": "job_1", "expires_in_hours": 2},
+        headers={"Authorization": "Bearer token-ok"},
     )
     assert create_resp.status_code == 200
     created = create_resp.json()
@@ -92,7 +93,7 @@ def test_share_create_get_delete(tmp_path: Path):
 
     rename_resp = client.patch(
         f"/api/v1/share/{share_id}/rename",
-        params={"google_token": "token-ok"},
+        headers={"Authorization": "Bearer token-ok"},
         json={"title": "Shared Meeting Notes"},
     )
     assert rename_resp.status_code == 200
@@ -104,11 +105,11 @@ def test_share_create_get_delete(tmp_path: Path):
 
     unauthorized_rename = client.patch(
         f"/api/v1/share/{share_id}/rename",
-        params={"google_token": "token-b"},
+        headers={"Authorization": "Bearer token-b"},
         json={"title": "Should Fail"},
     )
     assert unauthorized_rename.status_code == 404
 
-    delete_resp = client.delete(f"/api/v1/share/{share_id}", params={"google_token": "token-ok"})
+    delete_resp = client.delete(f"/api/v1/share/{share_id}", headers={"Authorization": "Bearer token-ok"})
     assert delete_resp.status_code == 200
     assert delete_resp.json()["revoked"] is True
