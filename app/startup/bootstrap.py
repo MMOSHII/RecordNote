@@ -118,8 +118,12 @@ class BootstrapManager:
 
     def validate_providers(self) -> List[dict]:
         self.logger.step("Validating AI provider availability")
-        manager = STTProviderManager(self.config_service)
-        statuses = manager.health()
+        try:
+            manager = STTProviderManager(self.config_service)
+            statuses = manager.health()
+        except Exception as exc:
+            self.logger.error("Provider validation failed", error=str(exc))
+            return []
         for item in statuses:
             status = item.get("status")
             log_payload = {
