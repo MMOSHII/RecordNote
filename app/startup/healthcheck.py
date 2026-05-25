@@ -27,9 +27,21 @@ def run_healthcheck(config_service: RuntimeConfigService) -> Dict[str, Any]:
     model_registry = ModelRegistryService()
     model_checks = model_registry.validate_local_models(settings)
 
-    stt_health = STTProviderManager(config_service).health()
-    active = next((item for item in stt_health if item.get("provider") == settings.stt_active_provider), None)
-    active_ok = bool(active and active.get("status") == "healthy")
+    try:
+        stt_health = STTProviderManager(config_service).health()
+        active = next((item for item in stt_health if item.get("provider") == settings.stt_active_provider), None)
+        active_ok = bool(active and active.get("status") == "healthy")
+    except Exception as exc:
+        stt_health = [
+            {
+                "provider": settings.stt_active_provider,
+                "status": "unhealthy",
+                "message": str(exc),
+                "is_local": None,
+            }
+        ]
+        active = stt_health[0]
+        active_ok = False
 
     ffmpeg_ok = bool(shutil.which("ffmpeg"))
 
