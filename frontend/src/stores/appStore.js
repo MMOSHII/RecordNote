@@ -11,6 +11,11 @@ const savedState = (() => {
   }
 })()
 
+const resolveInitialApiUrl = () => {
+  const persistedApiUrl = normalizeBaseUrl(savedState.settings?.apiUrl)
+  return persistedApiUrl || env.apiBaseUrl
+}
+
 const state = reactive({
   token: savedState.token || '',
   refreshToken: savedState.refreshToken || '',
@@ -50,9 +55,7 @@ const state = reactive({
     model: savedState.settings?.model || '',
     apiKey: savedState.settings?.apiKey || '',
     configAdminToken: savedState.settings?.configAdminToken || '',
-    apiUrl: savedState.settings?.apiUrl !== undefined
-      ? savedState.settings.apiUrl
-      : env.apiBaseUrl
+    apiUrl: resolveInitialApiUrl()
   },
   pipelineUi: {
     isOpen: Boolean(savedState.pipelineUi?.isOpen),
@@ -212,7 +215,7 @@ const togglePipelineMinimized = () => {
 }
 
 const getBaseUrl = () => {
-  return normalizeBaseUrl(state.settings.apiUrl)
+  return normalizeBaseUrl(state.settings.apiUrl) || env.apiBaseUrl
 }
 
 /** Returns true when the stored access token has passed its expiry timestamp.
