@@ -177,12 +177,17 @@ def _resolve_command(args: argparse.Namespace) -> StartupCommand:
 def _run_cli() -> int:
     parser = _build_parser()
     args = parser.parse_args()
-    command = _resolve_command(args)
     repo_root = Path(__file__).resolve().parent
     startup_logger = StartupLogger()
     manager = BootstrapManager(repo_root=repo_root, config_service=_CONFIG_SERVICE, logger=startup_logger)
 
     setup_result = manager.setup_environment()
+
+    # Validate frontend and auto-recover before resolving the startup command so
+    # that _resolve_command() can see the frontend directory if it was just restored.
+    manager.validate_and_recover_frontend()
+
+    command = _resolve_command(args)
 
     if args.diagnostics:
         startup_logger.success("Startup diagnostics", summary=manager.startup_summary(), setup=setup_result)

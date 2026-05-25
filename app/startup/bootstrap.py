@@ -12,6 +12,8 @@ from app.services.stt_provider_manager import STTProviderManager
 from app.startup.dependency_checker import DependencyIssue, port_available, validate_startup_dependencies
 from app.startup.diagnostics import StartupLogger, sanitize_environment_summary
 from app.startup.env_validator import ensure_directories, ensure_env_file, required_directories, validate_writable
+from app.startup.frontend_recovery import FrontendRecovery
+from app.startup.frontend_validator import validate_frontend
 from app.startup.model_detector import auto_register_models, detect_local_models
 
 
@@ -56,6 +58,21 @@ class BootstrapManager:
             "writable_ok": not writable_errors,
             "writable_errors": writable_errors,
         }
+
+    def validate_and_recover_frontend(self) -> bool:
+        """Validate the frontend directory and attempt automatic recovery if needed.
+
+        Returns True when the frontend is healthy (or was successfully recovered).
+        A False return is non-blocking: startup continues in backend-only mode.
+        """
+        self.logger.step("Validating frontend directory")
+        result = validate_frontend(self.repo_root)
+        if not result.needs_recovery:
+            self.logger.info("Frontend directory verified", path=str(result.path))
+            return True
+
+        recovery = FrontendRecovery(repo_root=self.repo_root, logger=self.logger)
+        return recovery.recover(validation=result)
 
     def validate_dependencies(self, *, command: StartupCommand) -> List[DependencyIssue]:
         settings = self.config_service.snapshot()
