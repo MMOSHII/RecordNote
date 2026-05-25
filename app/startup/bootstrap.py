@@ -129,7 +129,7 @@ class BootstrapManager:
             log_payload = {
                 "provider": item.get("provider"),
                 "status": status,
-                "message": item.get("message"),
+                "provider_message": item.get("message"),
                 "is_local": item.get("is_local"),
             }
             if status == "healthy":
