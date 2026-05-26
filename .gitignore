@@ -45,6 +45,7 @@ MANIFEST
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
+requirements-dev.txt
 
 # Unit test / coverage reports
 htmlcov/
@@ -228,4 +229,3 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-frontend/node_modules/
