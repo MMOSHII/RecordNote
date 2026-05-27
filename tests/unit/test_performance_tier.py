@@ -10,6 +10,14 @@ from app.core.config import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stable_hardware_profile(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        "app.core.config._detect_hardware_resources",
+        lambda: {"platform": "linux", "cpu_count": 16, "ram_gb": 32.0, "vram_gb": 12.0},
+    )
+
+
 def _make_settings(**kwargs) -> AppSettings:
     defaults = dict(
         performance_auto_tier=False,  # always use explicit tier in tests
