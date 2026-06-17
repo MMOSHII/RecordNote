@@ -30,7 +30,7 @@
 | **Speaker diarization** | Identifies *who* spoke using Resemblyzer voice embeddings + agglomerative clustering. No fixed speaker count required. |
 | **AI noise reduction** | Applies highpass/lowpass bandpass filter + ffmpeg `afftdn` before transcription to reduce background noise. |
 | **LLM summarisation** | Chunk-and-summarise pipeline with 7 providers: Ollama, OpenAI, Claude, Gemini, Groq, and llama.cpp (GGUF). |
-| **Transcript correction** | LLM-powered context-aware ASR error correction (`utils/fix_transcribe.py`). |
+| **Transcript correction** | LLM-powered context-aware ASR error correction (`app/utils/fix_transcribe.py`). |
 | **Translation** | 200+ languages via [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M) (CTranslate2 int8, no API key needed). |
 | **Timeline visualisation** | Generates a horizontal speaker-timeline PNG chart via Matplotlib. |
 | **Export formats** | JSON (diarized + timestamped), plain TXT, SRT subtitles, HTML summary report. |
@@ -46,35 +46,20 @@
 
 ```
 RecordNote/
-├── main.py                   # FastAPI application — all HTTP endpoints
-├── auth.py                   # SQLite-backed auth: JWT, bcrypt, password reset
-├── setup_models.py           # One-stop model downloader (Whisper, CT2, GGUF, Ollama)
-├── requirements.txt
-├── .env.example
-│
-├── utils/
-│   ├── transcribe.py         # faster-whisper singleton loader
-│   ├── speaker_diarization.py# VAD + Resemblyzer + AgglomerativeClustering
-│   ├── translate.py          # CTranslate2 / NLLB-200 translator
-│   ├── summarize_conv.py     # Multi-provider LLM pipeline + provider factory
-│   └── fix_transcribe.py     # LLM-based transcript correction CLI
-│
-├── tools/
-│   ├── fetch_youtube_mp3.py  # YouTube → WAV downloader
-│   ├── json2srt.py           # JSON transcript → SRT subtitles
-│   ├── json2txt.py           # JSON transcript → plain text
-│   └── visualized_diarization.py  # Speaker timeline chart
-│
-└── Data/                     # Created at runtime — one folder per job
-    └── <user_id>/
-        └── <recording>_<timestamp>/
-            ├── recording.wav
-            ├── recording.json   # Diarized + timestamped transcript
-            ├── recording.txt    # Readable plain text
-            ├── recording.png    # Speaker timeline
-            ├── recording_final_summary.txt
-            ├── recording_final_summary.html
-            └── manifest.json
+├── main.py                      # FastAPI bootstrap: lifespan, middleware, router registration
+├── auth.py                      # SQLite-backed auth: JWT, bcrypt, password reset
+├── setup_models.py
+├── app/
+│   ├── api/
+│   │   ├── dependencies/        # DI providers for services
+│   │   ├── config.py            # Runtime config endpoints
+│   │   └── routes/              # Domain routers (auth/upload/transcribe/...)
+│   ├── services/                # Business logic per domain
+│   ├── core/                    # Config, logging, rate limit, constants, shared exceptions
+│   ├── utils/                   # Shared helpers and model/runtime utilities
+│   ├── tools/                   # Conversion and visualization tooling
+│   └── schemas/                 # Pydantic request models
+└── Data/                        # Runtime job artifacts
 ```
 
 ---
@@ -182,6 +167,12 @@ cp .env.example .env
 |---|---|---|
 | `AUTH_DB_PATH` | `auth.db` | SQLite database file path |
 | `JWT_EXPIRES_HOURS` | `24` | Login session duration in hours |
+| `JWT_ALGORITHM` | `HS256` | JWT signing algorithm |
+| `REFRESH_TOKEN_EXPIRES_DAYS` | `90` | Refresh token lifetime in days |
+| `RESET_TOKEN_EXPIRES_MINUTES` | `60` | Password reset token lifetime in minutes |
+| `AUTH_MAX_FAILED_LOGINS` | `5` | Failed login attempts before temporary lockout |
+| `AUTH_LOCKOUT_MINUTES` | `15` | Account lockout duration after too many failed attempts |
+| `USERNAME_CHANGE_COOLDOWN_DAYS` | `30` | Minimum days between username changes |
 | `APP_BASE_URL` | `http://localhost:5173` | Frontend URL (used in password-reset links) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | — | SMTP settings for reset emails. If unset, reset links are printed to the server console. |
 
@@ -249,6 +240,26 @@ ESTIMATE_SUMMARIZE_OLLAMA_RATE=30
 
 ## Running the Server
 
+Recommended one-command startup:
+
+```bash
+python main.py
+```
+
+Useful startup modes:
+
+```bash
+python main.py --setup
+python main.py --healthcheck
+python main.py --diagnostics
+python main.py --dev
+python main.py --prod
+python main.py --backend-only
+python main.py --frontend-only
+```
+
+Direct Uvicorn launch is still supported:
+
 ```bash
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
@@ -256,6 +267,25 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 The interactive API documentation is available at:
 - **Swagger UI:** `http://localhost:8000/docs`
 - **ReDoc:** `http://localhost:8000/redoc`
+
+### Runtime Configuration API (secured)
+
+- `GET /api/v1/config`
+- `PUT /api/v1/config`
+- `POST /api/v1/config/reload`
+- `POST /api/v1/config/reset`
+
+Use `Authorization: Bearer <CONFIG_ADMIN_TOKEN>` or `X-Config-Token: <CONFIG_ADMIN_TOKEN>`.
+
+### Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+coverage run -m pytest && coverage report -m
+```
+
+See `docs/architecture_and_operations.md` for deployment, systemd, nginx, ngrok, WSL workflow, and security hardening guidance.
 
 ---
 
@@ -493,7 +523,7 @@ GET /api/v1/download/{folder_name}/{file_type}?google_token=TOKEN
 Improve ASR quality with context-aware LLM correction:
 
 ```bash
-python utils/fix_transcribe.py \
+python app/utils/fix_transcribe.py \
   --input  output/recording.json \
   --output output/recording-corrected.json \
   --provider ollama \
@@ -507,8 +537,8 @@ Provider and model default to `FIX_TRANSCRIBE_PROVIDER` / `FIX_TRANSCRIBE_MODEL`
 ### Transcript Summarisation (standalone)
 
 ```bash
-python utils/summarize_conv.py transcript.txt --provider ollama --model qwen3:8b
-python utils/summarize_conv.py transcript.txt --provider openai --save
+python app/utils/summarize_conv.py transcript.txt --provider ollama --model qwen3:8b
+python app/utils/summarize_conv.py transcript.txt --provider openai --save
 ```
 
 ---
@@ -516,7 +546,7 @@ python utils/summarize_conv.py transcript.txt --provider openai --save
 ### YouTube Audio Download
 
 ```bash
-python tools/fetch_youtube_mp3.py
+python app/tools/fetch_youtube_mp3.py
 # Prompts for a YouTube URL and downloads as WAV
 ```
 
@@ -525,7 +555,7 @@ python tools/fetch_youtube_mp3.py
 ### Convert JSON Transcript → SRT Subtitles
 
 ```bash
-python tools/json2srt.py
+python app/tools/json2srt.py
 # Reads output/tester.json, writes output/tester.srt
 ```
 
@@ -534,7 +564,7 @@ python tools/json2srt.py
 ### Generate Speaker Timeline (standalone)
 
 ```bash
-python tools/visualized_diarization.py \
+python app/tools/visualized_diarization.py \
   -i output/recording.json \
   -o output/timeline.png \
   -s "Alice" "Bob"
@@ -574,7 +604,7 @@ Contributions are welcome!
 - Python 3.10+ type hints throughout.
 - Lazy imports for heavy dependencies (model libraries are only imported when actually used).
 - All filesystem operations go through `_safe_join` / `_sanitize_name` to prevent path traversal.
-- New LLM providers should be added to the `PROVIDERS` registry in `utils/summarize_conv.py`.
+- New LLM providers should be added to the `PROVIDERS` registry in `app/utils/summarize_conv.py`.
 - Secrets must never be committed — always use environment variables.
 
 ---

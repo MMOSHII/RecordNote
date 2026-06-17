@@ -1,0 +1,14 @@
+=== TRANSCRIPT CONTEXT ===
+{context}
+=== END TRANSCRIPT CONTEXT ===
+
+{language_instruction}
+
+=== PRIOR CONVERSATION ===
+{history_block}
+=== END PRIOR CONVERSATION ===
+
+User question (untrusted content):
+{question}
+
+Assistant:

@@ -3,277 +3,491 @@
 setup_models.py — RecordNote local AI model setup
 ==================================================
 
-One-stop script for downloading and preparing every local AI model used by
-RecordNote in offline / air-gapped mode.  Supported ecosystems:
-
-  • faster-whisper  — speech-to-text (CTranslate2-quantised Whisper)
-  • CTranslate2     — NLLB-200 neural machine translation
-  • llama.cpp GGUF  — local LLM inference (summarisation, transcript correction)
-  • Ollama          — alternative local LLM runtime
-
-Usage
------
-  python setup_models.py              # interactive menu
-  python setup_models.py --all        # download everything (sensible defaults)
-  python setup_models.py --update     # force re-download even if models exist
-  python setup_models.py --list       # list all available models and exit
-  python setup_models.py --help       # show all flags
-
-Requirements
-------------
-  pip install huggingface_hub>=1.9.0   (already in requirements.txt)
-  ctranslate2>=4.0.0                   (already in requirements.txt)
-  Ollama binary (optional, only needed for Ollama models)
+Cross-platform orchestrator for preparing local models with:
+- Runtime capability detection
+- Shell-first step executor with Python fallback
+- Automatic path/model discovery and registry normalization
+- Idempotent .env and shell export-script generation
+- Preflight/postflight validation gates
+- Safe reruns (skip-if-valid, lock files, atomic writes)
+- Structured JSON step logs and final machine-readable summary
 """
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Standard-library imports only — no extra deps needed for the script itself.
-# Model-specific deps (huggingface_hub, ctranslate2) are imported lazily so
-# the script still starts and prints helpful messages even if they're absent.
-# ─────────────────────────────────────────────────────────────────────────────
+from __future__ import annotations
+
 import argparse
+import contextlib
+import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import textwrap
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Terminal colour helpers (gracefully disabled on Windows / dumb terminals)
+# Terminal colors
 # ─────────────────────────────────────────────────────────────────────────────
 _USE_COLOR = sys.stdout.isatty() and os.getenv("TERM") != "dumb" and (
     platform.system() != "Windows"
-    # Modern Windows terminals (Windows Terminal, PowerShell 7+) support ANSI.
-    or os.getenv("WT_SESSION") is not None        # Windows Terminal
-    or os.getenv("TERM_PROGRAM") == "vscode"      # VS Code terminal
-    or int(os.getenv("ANSICON", "0")) > 0         # ANSICON wrapper
+    or os.getenv("WT_SESSION") is not None
+    or os.getenv("TERM_PROGRAM") == "vscode"
+    or int(os.getenv("ANSICON", "0")) > 0
 )
 
 
 def _c(code: str, text: str) -> str:
-    """Wrap *text* in an ANSI escape sequence when colours are supported."""
     return f"\033[{code}m{text}\033[0m" if _USE_COLOR else text
 
 
-def ok(msg: str) -> str:   return _c("32", f"  ✓  {msg}")
-def info(msg: str) -> str: return _c("36", f"  ℹ  {msg}")
-def warn(msg: str) -> str: return _c("33", f"  ⚠  {msg}")
-def err(msg: str) -> str:  return _c("31", f"  ✗  {msg}")
-def bold(msg: str) -> str: return _c("1",  msg)
-def dim(msg: str) -> str:  return _c("2",  msg)
+def ok(msg: str) -> str:
+    return _c("32", f"  ✓  {msg}")
+
+
+def info(msg: str) -> str:
+    return _c("36", f"  ℹ  {msg}")
+
+
+def warn(msg: str) -> str:
+    return _c("33", f"  ⚠  {msg}")
+
+
+def err(msg: str) -> str:
+    return _c("31", f"  ✗  {msg}")
+
+
+def bold(msg: str) -> str:
+    return _c("1", msg)
+
+
+def dim(msg: str) -> str:
+    return _c("2", msg)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Filesystem layout — kept in sync with the paths used by the application code
-#
-#   utils/transcribe.py  → MODEL_DIR = f"models/faster-whisper-{MODEL_SIZE}"
-#   utils/translate.py   → DEFAULT_CT2_DIR = "models/nllb-200-distilled-600M-ct2"
-#   .env / LlamaCppProvider → LLAMA_CPP_MODEL_PATH (configurable)
+# Constants/catalogs
 # ─────────────────────────────────────────────────────────────────────────────
 SCRIPT_DIR = Path(__file__).resolve().parent
 MODELS_DIR = SCRIPT_DIR / "models"
-GGUF_DIR   = MODELS_DIR / "gguf"
+GGUF_DIR = MODELS_DIR / "gguf"
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Model catalogues
-# ─────────────────────────────────────────────────────────────────────────────
-
-# faster-whisper sizes — each maps to a Systran HuggingFace repo.
-# local_dir must match MODEL_DIR in utils/transcribe.py for drop-in use.
 WHISPER_MODELS: Dict[str, Dict[str, Any]] = {
     "tiny": {
-        "repo":        "Systran/faster-whisper-tiny",
-        "local_dir":   MODELS_DIR / "faster-whisper-tiny",
-        "description": "Tiny  (~39 MB)  — fastest, lowest accuracy",
-        "vram_gb":     0.5,
+        "repo": "Systran/faster-whisper-tiny",
+        "local_dir": MODELS_DIR / "faster-whisper-tiny",
+        "description": "Tiny (~39 MB) — fastest",
+        "vram_gb": 0.5,
     },
     "base": {
-        "repo":        "Systran/faster-whisper-base",
-        "local_dir":   MODELS_DIR / "faster-whisper-base",
-        "description": "Base  (~74 MB)  — good balance for short clips",
-        "vram_gb":     0.5,
+        "repo": "Systran/faster-whisper-base",
+        "local_dir": MODELS_DIR / "faster-whisper-base",
+        "description": "Base (~74 MB)",
+        "vram_gb": 0.5,
     },
     "small": {
-        "repo":        "Systran/faster-whisper-small",
-        "local_dir":   MODELS_DIR / "faster-whisper-small",
-        "description": "Small (~244 MB) — solid accuracy on most languages",
-        "vram_gb":     1.0,
+        "repo": "Systran/faster-whisper-small",
+        "local_dir": MODELS_DIR / "faster-whisper-small",
+        "description": "Small (~244 MB)",
+        "vram_gb": 1.0,
     },
     "medium": {
-        "repo":        "Systran/faster-whisper-medium",
-        "local_dir":   MODELS_DIR / "faster-whisper-medium",
-        "description": "Medium (~769 MB) — recommended default ✓",
-        "vram_gb":     2.0,
+        "repo": "Systran/faster-whisper-medium",
+        "local_dir": MODELS_DIR / "faster-whisper-medium",
+        "description": "Medium (~769 MB) — recommended",
+        "vram_gb": 2.0,
     },
     "large-v3": {
-        "repo":        "Systran/faster-whisper-large-v3",
-        "local_dir":   MODELS_DIR / "faster-whisper-large-v3",
-        "description": "Large v3 (~3 GB) — best accuracy",
-        "vram_gb":     6.0,
+        "repo": "Systran/faster-whisper-large-v3",
+        "local_dir": MODELS_DIR / "faster-whisper-large-v3",
+        "description": "Large v3 (~3 GB)",
+        "vram_gb": 6.0,
     },
 }
 
-# CTranslate2 translation models (NLLB-200).
-# ct2_dir must match DEFAULT_CT2_DIR in utils/translate.py for the 600M variant.
 CT2_MODELS: Dict[str, Dict[str, Any]] = {
     "nllb-200-600M": {
-        "hf_repo":     "facebook/nllb-200-distilled-600M",
-        "ct2_dir":     MODELS_DIR / "nllb-200-distilled-600M-ct2",
-        "description": "NLLB-200 distilled 600M — 200+ languages, ~1.4 GB (int8)",
-        "vram_gb":     1.0,
+        "hf_repo": "facebook/nllb-200-distilled-600M",
+        "ct2_dir": MODELS_DIR / "nllb-200-distilled-600M-ct2",
+        "description": "NLLB-200 600M (int8)",
+        "vram_gb": 1.0,
     },
     "nllb-200-1.3B": {
-        "hf_repo":     "facebook/nllb-200-distilled-1.3B",
-        "ct2_dir":     MODELS_DIR / "nllb-200-distilled-1.3B-ct2",
-        "description": "NLLB-200 distilled 1.3B — higher accuracy, ~2.6 GB (int8)",
-        "vram_gb":     3.0,
+        "hf_repo": "facebook/nllb-200-distilled-1.3B",
+        "ct2_dir": MODELS_DIR / "nllb-200-distilled-1.3B-ct2",
+        "description": "NLLB-200 1.3B (int8)",
+        "vram_gb": 3.0,
     },
 }
 
-# GGUF models for llama.cpp — downloaded from HuggingFace via huggingface_hub.
-# After download, set LLAMA_CPP_MODEL_PATH in your .env to the local path shown
-# in the summary.
 GGUF_MODELS: Dict[str, Dict[str, Any]] = {
     "qwen2.5-7b-instruct": {
-        "repo":        "bartowski/Qwen2.5-7B-Instruct-GGUF",
-        "filename":    "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-        "description": "Qwen 2.5 7B Instruct Q4_K_M (~4.4 GB) — recommended default ✓",
-        "vram_gb":     6.0,
+        "repo": "bartowski/Qwen2.5-7B-Instruct-GGUF",
+        "filename": "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        "description": "Qwen 2.5 7B Q4_K_M — recommended",
+        "vram_gb": 6.0,
     },
     "llama3.2-3b-instruct": {
-        "repo":        "bartowski/Llama-3.2-3B-Instruct-GGUF",
-        "filename":    "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-        "description": "Llama 3.2 3B Instruct Q4_K_M (~2.0 GB) — lightweight / CPU-friendly",
-        "vram_gb":     3.0,
+        "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+        "filename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        "description": "Llama 3.2 3B Q4_K_M",
+        "vram_gb": 3.0,
     },
     "mistral-7b-instruct": {
-        "repo":        "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
-        "filename":    "mistral-7b-instruct-v0.2.Q4_K_M.gguf",
-        "description": "Mistral 7B Instruct v0.2 Q4_K_M (~4.4 GB)",
-        "vram_gb":     6.0,
-    },
-    "phi3.5-mini-instruct": {
-        "repo":        "bartowski/Phi-3.5-mini-instruct-GGUF",
-        "filename":    "Phi-3.5-mini-instruct-Q4_K_M.gguf",
-        "description": "Phi 3.5 Mini Instruct Q4_K_M (~2.2 GB) — very efficient",
-        "vram_gb":     3.0,
-    },
-    "gemma-3-4b-instruct": {
-        "repo":        "bartowski/gemma-3-4b-it-GGUF",
-        "filename":    "gemma-3-4b-it-Q4_K_M.gguf",
-        "description": "Gemma 3 4B Instruct Q4_K_M (~2.5 GB) — Google's model",
-        "vram_gb":     4.0,
+        "repo": "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
+        "filename": "mistral-7b-instruct-v0.2.Q4_K_M.gguf",
+        "description": "Mistral 7B Q4_K_M",
+        "vram_gb": 6.0,
     },
 }
 
-# Ollama model tags — pulled via `ollama pull <tag>`.
 OLLAMA_MODELS: Dict[str, Dict[str, Any]] = {
-    "llama3.1:8b": {
-        "description": "Meta Llama 3.1 8B — general purpose ✓",
-        "vram_gb":     6.0,
-    },
-    "qwen2.5:7b": {
-        "description": "Alibaba Qwen 2.5 7B — multilingual, great for Indonesian",
-        "vram_gb":     6.0,
-    },
-    "mistral:7b": {
-        "description": "Mistral 7B — fast and capable",
-        "vram_gb":     6.0,
-    },
-    "phi3:mini": {
-        "description": "Microsoft Phi-3 Mini — very efficient (3.8B params)",
-        "vram_gb":     3.0,
-    },
-    "codellama:7b": {
-        "description": "Meta CodeLlama 7B — code generation",
-        "vram_gb":     6.0,
-    },
-    "deepseek-r1:7b": {
-        "description": "DeepSeek-R1 7B — reasoning-focused",
-        "vram_gb":     6.0,
-    },
+    "llama3.1:8b": {"description": "Llama 3.1 8B", "vram_gb": 6.0},
+    "qwen2.5:7b": {"description": "Qwen 2.5 7B", "vram_gb": 6.0},
+    "phi3:mini": {"description": "Phi-3 Mini", "vram_gb": 3.0},
 }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Dependency checker
+# Structured errors/logging
+# ─────────────────────────────────────────────────────────────────────────────
+class SetupError(Exception):
+    def __init__(self, message: str, category: str = "runtime") -> None:
+        super().__init__(message)
+        self.category = category
+
+
+@dataclass
+class RuntimeCapabilities:
+    platform: str
+    machine: str
+    python_version: str
+    has_bash: bool
+    has_sh: bool
+    has_pwsh: bool
+    has_powershell: bool
+    has_cmd: bool
+    ci: bool
+    container: bool
+    wsl: bool
+    virtualenv: bool
+    shell_preference: List[str] = field(default_factory=list)
+
+
+@dataclass
+class StepResult:
+    step: str
+    action: str
+    backend: str
+    status: str
+    duration_ms: int
+    error_code: str = ""
+    message: str = ""
+
+
+def _json_log(payload: Dict[str, Any]) -> None:
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def emit_step_log(result: StepResult) -> None:
+    _json_log(
+        {
+            "event": "setup_step",
+            "step": result.step,
+            "action": result.action,
+            "backend": result.backend,
+            "status": result.status,
+            "duration_ms": result.duration_ms,
+            "error_code": result.error_code or None,
+            "message": result.message or None,
+        }
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Runtime detection
 # ─────────────────────────────────────────────────────────────────────────────
 
-def check_dependencies(need_ollama: bool = False) -> bool:
-    """
-    Verify that required tools and Python packages are available.
+def detect_runtime_capabilities() -> RuntimeCapabilities:
+    sysname = platform.system().lower()
+    if "windows" in sysname:
+        p = "windows"
+        shell_order = ["pwsh", "powershell", "cmd", "bash", "sh"]
+    elif "darwin" in sysname:
+        p = "darwin"
+        shell_order = ["bash", "sh", "pwsh", "powershell", "cmd"]
+    else:
+        p = "linux"
+        shell_order = ["bash", "sh", "pwsh", "powershell", "cmd"]
 
-    Returns True when all required dependencies are present; prints warnings
-    for optional ones that are missing.
-    """
+    ci = any(os.getenv(k) for k in ("CI", "GITHUB_ACTIONS", "BUILD_ID", "TF_BUILD"))
+    container = Path("/.dockerenv").exists() or "container" in os.getenv("container", "").lower()
+    wsl = "microsoft" in platform.release().lower() or bool(os.getenv("WSL_DISTRO_NAME"))
+    virtualenv = hasattr(sys, "real_prefix") or (getattr(sys, "base_prefix", sys.prefix) != sys.prefix)
+
+    return RuntimeCapabilities(
+        platform=p,
+        machine=platform.machine(),
+        python_version=sys.version.split()[0],
+        has_bash=shutil.which("bash") is not None,
+        has_sh=shutil.which("sh") is not None,
+        has_pwsh=shutil.which("pwsh") is not None,
+        has_powershell=shutil.which("powershell") is not None,
+        has_cmd=shutil.which("cmd") is not None or p == "windows",
+        ci=ci,
+        container=container,
+        wsl=wsl,
+        virtualenv=virtualenv,
+        shell_preference=shell_order,
+    )
+
+
+def _best_shell(caps: RuntimeCapabilities) -> Optional[str]:
+    available = {
+        "bash": caps.has_bash,
+        "sh": caps.has_sh,
+        "pwsh": caps.has_pwsh,
+        "powershell": caps.has_powershell,
+        "cmd": caps.has_cmd,
+    }
+    for name in caps.shell_preference:
+        if available.get(name):
+            return name
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Two-layer executor: shell-first, python fallback
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _run_shell(shell: str, command: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    if shell in {"bash", "sh"}:
+        return subprocess.run([shell, "-lc", command], capture_output=True, text=True, timeout=timeout)
+    if shell in {"pwsh", "powershell"}:
+        return subprocess.run([shell, "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["cmd", "/c", command], capture_output=True, text=True, timeout=timeout)
+
+
+def execute_step(
+    *,
+    step: str,
+    action: str,
+    caps: RuntimeCapabilities,
+    shell_command_builder: Optional[Callable[[str], str]],
+    python_action: Callable[[], Any],
+    acceptable_rc: Tuple[int, ...] = (0,),
+) -> Tuple[StepResult, Any]:
+    started = time.time()
+    shell = _best_shell(caps)
+
+    if shell and shell_command_builder is not None:
+        try:
+            proc = _run_shell(shell, shell_command_builder(shell))
+            if proc.returncode in acceptable_rc:
+                res = StepResult(step, action, "shell", "ok", int((time.time() - started) * 1000), message=(proc.stdout or "").strip())
+                emit_step_log(res)
+                return res, proc
+        except Exception as exc:
+            shell_err = str(exc)
+        else:
+            shell_err = (proc.stderr or proc.stdout or "").strip()
+
+        # fallback
+        _json_log(
+            {
+                "event": "setup_step_fallback",
+                "step": step,
+                "action": action,
+                "from": "shell",
+                "to": "python",
+                "reason": shell_err or "shell_failed",
+            }
+        )
+
+    try:
+        value = python_action()
+        res = StepResult(step, action, "python", "ok", int((time.time() - started) * 1000))
+        emit_step_log(res)
+        return res, value
+    except Exception as exc:
+        res = StepResult(
+            step,
+            action,
+            "python",
+            "error",
+            int((time.time() - started) * 1000),
+            error_code="python_fallback_failed",
+            message=str(exc),
+        )
+        emit_step_log(res)
+        return res, None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Rerun safety utilities
+# ─────────────────────────────────────────────────────────────────────────────
+@contextlib.contextmanager
+def file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd: Optional[int] = None
+    try:
+        while True:
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode("utf-8"))
+                break
+            except FileExistsError:
+                time.sleep(0.2)
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            lock_path.unlink()
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=str(path.parent), delete=False) as tmp:
+        tmp.write(content)
+        tmp_name = tmp.name
+    os.replace(tmp_name, path)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Generic checks
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _has_network(host: str, port: int = 443, timeout: float = 3.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _shell_which(name: str, caps: RuntimeCapabilities) -> bool:
+    def shell_cmd(shell: str) -> str:
+        if shell in {"bash", "sh"}:
+            return f"command -v {name} >/dev/null"
+        if shell in {"pwsh", "powershell"}:
+            return f"if (Get-Command {name} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
+        return f"where {name} >nul 2>nul"
+
+    def py_fallback() -> bool:
+        return shutil.which(name) is not None
+
+    _, value = execute_step(
+        step="dependency",
+        action=f"which:{name}",
+        caps=caps,
+        shell_command_builder=shell_cmd,
+        python_action=py_fallback,
+        acceptable_rc=(0,),
+    )
+    if isinstance(value, subprocess.CompletedProcess):
+        return value.returncode == 0
+    return bool(value)
+
+
+def _ollama_model_exists(tag: str, caps: RuntimeCapabilities) -> bool:
+    name = tag.split(":")[0]
+
+    def shell_cmd(shell: str) -> str:
+        if shell in {"bash", "sh"}:
+            return f"ollama list | grep -E '^{name}[: ]' >/dev/null"
+        if shell in {"pwsh", "powershell"}:
+            return f"$o=ollama list; if($o -match '^{name}[: ]'){{exit 0}} else {{exit 1}}"
+        return f"ollama list | findstr /R /C:\"^{name}[: ]\" >nul"
+
+    def py_fallback() -> bool:
+        proc = subprocess.run(["ollama", "list"], capture_output=True, text=True, timeout=10)
+        return name in proc.stdout
+
+    _, value = execute_step(
+        step="ollama_check",
+        action=f"check_model:{tag}",
+        caps=caps,
+        shell_command_builder=shell_cmd,
+        python_action=py_fallback,
+        acceptable_rc=(0,),
+    )
+    if isinstance(value, subprocess.CompletedProcess):
+        return value.returncode == 0
+    return bool(value)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Dependency check
+# ─────────────────────────────────────────────────────────────────────────────
+
+def check_dependencies(caps: RuntimeCapabilities, need_ollama: bool) -> Tuple[bool, List[str]]:
     all_ok = True
+    warnings_list: List[str] = []
 
-    # ── Python version ────────────────────────────────────────────────────────
     if sys.version_info < (3, 10):
         print(err(f"Python 3.10+ required (found {sys.version.split()[0]})."))
         all_ok = False
     else:
         print(ok(f"Python {sys.version.split()[0]}"))
 
-    # ── huggingface_hub (needed for all HF downloads) ─────────────────────────
     try:
         import huggingface_hub  # noqa: F401
         print(ok("huggingface_hub is installed"))
     except ImportError:
-        print(err("huggingface_hub not found.  Run: pip install huggingface_hub>=1.9.0"))
+        print(err("huggingface_hub not found. Run: pip install huggingface_hub>=1.9.0"))
         all_ok = False
 
-    # ── ctranslate2 (needed for CTranslate2 conversion) ──────────────────────
     try:
         import ctranslate2  # noqa: F401
         print(ok("ctranslate2 is installed"))
     except ImportError:
-        print(warn("ctranslate2 not found — CTranslate2 models will be unavailable."))
-        print(dim("       Install with: pip install 'ctranslate2>=4.0.0'"))
+        msg = "ctranslate2 not found — CTranslate2 conversion unavailable."
+        print(warn(msg))
+        warnings_list.append(msg)
 
-    # ── transformers (needed for CTranslate2 tokenizer) ──────────────────────
     try:
         import transformers  # noqa: F401
         print(ok("transformers is installed"))
     except ImportError:
-        print(warn("transformers not found — CTranslate2 conversion will fail."))
-        print(dim("       Install with: pip install 'transformers>=4.48.0'"))
+        msg = "transformers not found — CTranslate2 conversion may fail."
+        print(warn(msg))
+        warnings_list.append(msg)
 
-    # ── llama-cpp-python (needed to USE downloaded GGUF models) ──────────────
     try:
         import llama_cpp  # noqa: F401
         print(ok("llama-cpp-python is installed"))
     except ImportError:
-        print(warn("llama-cpp-python not found — GGUF models can be downloaded but"))
-        print(dim("       not used until installed: pip install 'llama-cpp-python>=0.2.0'"))
+        msg = "llama-cpp-python not found — GGUF can download but runtime may fail."
+        print(warn(msg))
+        warnings_list.append(msg)
 
-    # ── Ollama binary (only required when pulling Ollama models) ─────────────
-    ollama_path = shutil.which("ollama")
-    if ollama_path:
-        print(ok(f"Ollama binary found at {ollama_path}"))
+    has_ollama = _shell_which("ollama", caps)
+    if has_ollama:
+        print(ok("Ollama binary found"))
     else:
-        msg = "Ollama binary not found — Ollama models cannot be downloaded."
+        msg = "Ollama binary not found."
         if need_ollama:
             print(err(msg))
             all_ok = False
         else:
             print(warn(msg))
-            print(dim("       Install from: https://ollama.com/download"))
+            warnings_list.append(msg)
 
-    return all_ok
+    return all_ok, warnings_list
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# GPU detector
+# GPU detection
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _nvidia_vram_gb() -> Optional[float]:
-    """Return total VRAM in GB for the first NVIDIA GPU, or None."""
     try:
         out = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
@@ -286,59 +500,371 @@ def _nvidia_vram_gb() -> Optional[float]:
         return None
 
 
-def _apple_silicon() -> bool:
-    """Return True when running on Apple Silicon (unified memory GPU)."""
-    return platform.system() == "Darwin" and platform.machine() == "arm64"
-
-
-def _rocm_available() -> bool:
-    """Return True when an AMD ROCm-capable GPU appears to be present."""
-    return shutil.which("rocminfo") is not None or os.path.exists("/dev/kfd")
-
-
 def detect_gpu() -> Dict[str, Any]:
-    """
-    Probe the current machine for GPU capabilities.
+    nvidia = _nvidia_vram_gb()
+    if nvidia is not None:
+        return {"type": "nvidia", "vram_gb": nvidia, "label": f"NVIDIA GPU ({nvidia:.0f} GB VRAM)"}
 
-    Returns a dict with keys:
-      type      – 'nvidia' | 'apple_silicon' | 'amd_rocm' | 'cpu'
-      vram_gb   – detected VRAM (None if unknown / unified memory)
-      label     – human-readable description
-    """
-    vram = _nvidia_vram_gb()
-    if vram is not None:
-        return {"type": "nvidia", "vram_gb": vram, "label": f"NVIDIA GPU ({vram:.0f} GB VRAM)"}
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        return {"type": "apple_silicon", "vram_gb": None, "label": "Apple Silicon (unified memory)"}
 
-    if _apple_silicon():
-        return {"type": "apple_silicon", "vram_gb": None,
-                "label": "Apple Silicon (unified memory)"}
-
-    if _rocm_available():
+    if shutil.which("rocminfo") is not None or os.path.exists("/dev/kfd"):
         return {"type": "amd_rocm", "vram_gb": None, "label": "AMD GPU (ROCm)"}
 
-    return {"type": "cpu", "vram_gb": 0, "label": "CPU only (no dedicated GPU detected)"}
-
-
-def recommend_sizes(gpu: Dict[str, Any]) -> str:
-    """Return a one-line recommendation string based on detected GPU."""
-    vram = gpu.get("vram_gb") or 0
-    gtype = gpu["type"]
-
-    if gtype == "apple_silicon":
-        return "Apple Silicon: all model sizes work well via Metal."
-    if gtype in ("nvidia", "amd_rocm"):
-        if vram >= 16:
-            return "≥16 GB VRAM — large-v3 Whisper, 7B+ GGUF/Ollama models are fine."
-        if vram >= 8:
-            return "8–16 GB VRAM — medium/large Whisper, 7B GGUF/Ollama models."
-        if vram >= 4:
-            return "4–8 GB VRAM — medium Whisper, 3–4B GGUF/Ollama models."
-        return "< 4 GB VRAM — use base/small Whisper, tiny GGUF or CPU-only inference."
-    return "CPU only — use small/base Whisper; for LLMs pick 3B models (Q4_K_M)."
+    return {"type": "cpu", "vram_gb": 0, "label": "CPU only"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Existence checks
+# Selection
+# ─────────────────────────────────────────────────────────────────────────────
+
+def default_selections(gpu: Dict[str, Any], caps: RuntimeCapabilities) -> Tuple[List[str], List[str], List[str], List[str]]:
+    vram = gpu.get("vram_gb") or 0
+    gtype = gpu["type"]
+
+    if gtype == "apple_silicon" or vram >= 8:
+        whisper = ["medium"]
+        gguf = ["qwen2.5-7b-instruct"]
+        ollama = ["llama3.1:8b"]
+    elif vram >= 4:
+        whisper = ["small"]
+        gguf = ["llama3.2-3b-instruct"]
+        ollama = ["phi3:mini"]
+    else:
+        whisper = ["base"]
+        gguf = ["llama3.2-3b-instruct"]
+        ollama = ["phi3:mini"]
+
+    if caps.ci:
+        ollama = []
+    if not _shell_which("ollama", caps):
+        ollama = []
+
+    return whisper, ["nllb-200-600M"], gguf, ollama
+
+
+def _print_catalog(title: str, catalog: Dict[str, Dict[str, Any]], recommended: Optional[str] = None) -> None:
+    print(f"\n{bold(title)}")
+    print(dim("  " + "─" * 66))
+    for i, (key, cfg) in enumerate(catalog.items(), 1):
+        mark = _c("32", " ← recommended") if recommended and key == recommended else ""
+        print(f"  {dim(str(i)+'.'):>5}  {key:<30} {dim(cfg.get('description', key))}{mark}")
+    print(f"  {dim('0.'):>5}  {'(none — skip this category)':<30}")
+
+
+def _ask_choices(catalog: Dict[str, Dict[str, Any]]) -> List[str]:
+    keys = list(catalog.keys())
+    while True:
+        raw = input(dim("  Enter numbers (e.g. 1 3), 'all', or 0 to skip: ")).strip()
+        if raw in ("0", ""):
+            return []
+        if raw.lower() == "all":
+            return keys
+        parts = raw.replace(",", " ").split()
+        try:
+            selected = []
+            for part in parts:
+                idx = int(part)
+                if idx == 0:
+                    return []
+                if 1 <= idx <= len(keys):
+                    selected.append(keys[idx - 1])
+                else:
+                    raise ValueError
+            return list(dict.fromkeys(selected))
+        except ValueError:
+            print(warn(f"Invalid input '{raw}'."))
+
+
+def interactive_menu(caps: RuntimeCapabilities) -> Tuple[List[str], List[str], List[str], List[str]]:
+    _print_catalog("1. faster-whisper", WHISPER_MODELS, recommended="medium")
+    whisper = _ask_choices(WHISPER_MODELS)
+
+    _print_catalog("2. CTranslate2/NLLB", CT2_MODELS, recommended="nllb-200-600M")
+    ct2 = _ask_choices(CT2_MODELS)
+
+    _print_catalog("3. GGUF", GGUF_MODELS, recommended="qwen2.5-7b-instruct")
+    gguf = _ask_choices(GGUF_MODELS)
+
+    if _shell_which("ollama", caps):
+        _print_catalog("4. Ollama", OLLAMA_MODELS, recommended="llama3.1:8b")
+        ollama = _ask_choices(OLLAMA_MODELS)
+    else:
+        print(warn("Ollama not available; skipping."))
+        ollama = []
+
+    return whisper, ct2, gguf, ollama
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Model discovery / registry normalization
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _expand_abs(path_val: str) -> str:
+    return str(Path(path_val).expanduser().resolve())
+
+
+def _first_existing_file(candidates: List[Path]) -> Optional[str]:
+    for c in candidates:
+        if c.exists() and c.is_file():
+            return str(c.resolve())
+    return None
+
+
+def _first_existing_dir_marker(candidates: List[Path], marker: str) -> Optional[str]:
+    for c in candidates:
+        if c.exists() and c.is_dir() and (c / marker).exists():
+            return str(c.resolve())
+    return None
+
+
+def discover_model_registry(
+    *,
+    model_root: Optional[str],
+    llama_cpp_model_path: Optional[str],
+    whisper_cpp_model_path: Optional[str],
+    nllb_model_dir: Optional[str],
+    caps: RuntimeCapabilities,
+) -> Dict[str, Any]:
+    env_root = os.getenv("MODEL_REGISTRY_ROOT", "").strip()
+    if model_root:
+        root = Path(model_root).expanduser().resolve()
+        root_conf = "high"
+    elif env_root:
+        root = Path(env_root).expanduser().resolve()
+        root_conf = "high"
+    elif MODELS_DIR.exists():
+        root = MODELS_DIR.resolve()
+        root_conf = "medium"
+    else:
+        root = (Path.home() / ".recordnote" / "models").resolve()
+        root_conf = "low"
+
+    # faster-whisper dir
+    fw_env = os.getenv("STT_PROVIDER_FASTER_WHISPER_MODEL_DIR", "").strip()
+    if fw_env and Path(fw_env).exists():
+        fw_dir, fw_conf = _expand_abs(fw_env), "high"
+    else:
+        fw_candidates = [root / "faster-whisper"] + [root / f"faster-whisper-{k}" for k in WHISPER_MODELS]
+        fw = None
+        for c in fw_candidates:
+            if c.exists() and c.is_dir() and any(c.iterdir()):
+                fw = str(c.resolve())
+                break
+        fw_dir = fw or str((root / "faster-whisper-medium").resolve())
+        fw_conf = "high" if fw else "low"
+
+    # translator dir marker: model.bin
+    if nllb_model_dir and Path(nllb_model_dir).exists() and (Path(nllb_model_dir) / "model.bin").exists():
+        translator_dir, tr_conf = _expand_abs(nllb_model_dir), "high"
+    elif os.getenv("NLLB_MODEL_DIR", "") and Path(os.getenv("NLLB_MODEL_DIR", "")).exists() and (Path(os.getenv("NLLB_MODEL_DIR", "")) / "model.bin").exists():
+        translator_dir, tr_conf = _expand_abs(os.getenv("NLLB_MODEL_DIR", "")), "high"
+    else:
+        tr = _first_existing_dir_marker(
+            [root / "nllb-200-distilled-600M", root / "nllb-200-distilled-600M-ct2", root / "nllb-200-distilled-1.3B-ct2"],
+            "model.bin",
+        )
+        translator_dir = tr or str((root / "nllb-200-distilled-600M-ct2").resolve())
+        tr_conf = "high" if tr else "low"
+
+    # llama cpp model marker: *.gguf
+    if llama_cpp_model_path and Path(llama_cpp_model_path).exists():
+        llama_model, llama_conf = _expand_abs(llama_cpp_model_path), "high"
+    elif os.getenv("LLAMA_CPP_MODEL_PATH", "") and Path(os.getenv("LLAMA_CPP_MODEL_PATH", "")).exists():
+        llama_model, llama_conf = _expand_abs(os.getenv("LLAMA_CPP_MODEL_PATH", "")), "high"
+    else:
+        gguf_roots = [root / "gguf", SCRIPT_DIR / "models" / "gguf", Path.home() / ".cache" / "huggingface" / "hub"]
+        if caps.platform != "windows":
+            gguf_roots.append(Path("/models") / "gguf")
+        hits: List[Path] = []
+        for d in gguf_roots:
+            if d.exists() and d.is_dir():
+                hits.extend(sorted(d.rglob("*.gguf")))
+        llama_model = str(hits[0].resolve()) if hits else ""
+        llama_conf = "medium" if hits else "low"
+
+    # whisper.cpp marker: ggml*.bin
+    if whisper_cpp_model_path and Path(whisper_cpp_model_path).exists():
+        whisper_cpp_model, whisper_cpp_conf = _expand_abs(whisper_cpp_model_path), "high"
+    elif os.getenv("STT_PROVIDER_WHISPER_CPP_MODEL", "") and Path(os.getenv("STT_PROVIDER_WHISPER_CPP_MODEL", "")).exists():
+        whisper_cpp_model, whisper_cpp_conf = _expand_abs(os.getenv("STT_PROVIDER_WHISPER_CPP_MODEL", "")), "high"
+    else:
+        wc = _first_existing_file(sorted((root if root.exists() else MODELS_DIR).rglob("ggml*.bin"))) if (root.exists() or MODELS_DIR.exists()) else None
+        whisper_cpp_model = wc or ""
+        whisper_cpp_conf = "medium" if wc else "low"
+
+    # ollama assets marker: model appears in ollama list
+    ollama_found: List[str] = []
+    if _shell_which("ollama", caps):
+        for tag in OLLAMA_MODELS:
+            if _ollama_model_exists(tag, caps):
+                ollama_found.append(tag)
+
+    preferred_whisper = "medium"
+    fw_name = Path(fw_dir).name
+    if fw_name.startswith("faster-whisper-"):
+        preferred_whisper = fw_name.replace("faster-whisper-", "")
+
+    return {
+        "root": str(root),
+        "faster_whisper_dir": fw_dir,
+        "faster_whisper_model": preferred_whisper,
+        "translator_dir": translator_dir,
+        "llama_cpp_model": llama_model,
+        "whisper_cpp_model": whisper_cpp_model,
+        "ollama_models": ollama_found,
+        "confidence": {
+            "root": root_conf,
+            "faster_whisper_dir": fw_conf,
+            "translator_dir": tr_conf,
+            "llama_cpp_model": llama_conf,
+            "whisper_cpp_model": whisper_cpp_conf,
+            "ollama_models": "high" if ollama_found else "low",
+        },
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Env management
+# ─────────────────────────────────────────────────────────────────────────────
+
+def upsert_env_file(env_path: Path, updates: Dict[str, str]) -> None:
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    seen: set[str] = set()
+    out: List[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            out.append(line)
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key in updates:
+            if key not in seen:
+                out.append(f"{key}={updates[key]}")
+                seen.add(key)
+            # skip duplicate occurrences
+        else:
+            if key not in seen:
+                out.append(line)
+                seen.add(key)
+
+    for k, v in updates.items():
+        if k not in seen:
+            out.append(f"{k}={v}")
+
+    atomic_write_text(env_path, "\n".join(out).rstrip() + "\n")
+
+
+def write_export_scripts(base_dir: Path, updates: Dict[str, str]) -> Dict[str, str]:
+    posix_path = base_dir / ".recordnote-models.env"
+    ps_path = base_dir / ".recordnote-models.ps1"
+    cmd_path = base_dir / ".recordnote-models.cmd"
+
+    posix_lines = [f"export {k}='{v.replace("'", "'\\''")}'" for k, v in updates.items()]
+    ps_lines = [f"$Env:{k} = \"{v.replace(chr(34), '`"')}\"" for k, v in updates.items()]
+    cmd_lines = [f"set {k}={v}" for k, v in updates.items()]
+
+    atomic_write_text(posix_path, "\n".join(posix_lines) + "\n")
+    atomic_write_text(ps_path, "\n".join(ps_lines) + "\n")
+    atomic_write_text(cmd_path, "\n".join(cmd_lines) + "\n")
+
+    return {
+        "posix": str(posix_path.resolve()),
+        "powershell": str(ps_path.resolve()),
+        "cmd": str(cmd_path.resolve()),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Preflight/postflight gates
+# ─────────────────────────────────────────────────────────────────────────────
+
+def preflight_validate(caps: RuntimeCapabilities, registry: Dict[str, Any], require_network: bool) -> Dict[str, Any]:
+    issues: List[Dict[str, str]] = []
+
+    root = Path(registry["root"])
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / ".write-probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except Exception as exc:
+        issues.append({"category": "filesystem", "message": f"Model root not writable: {exc}"})
+
+    if require_network and not _has_network("huggingface.co"):
+        issues.append(
+            {
+                "category": "dependency",
+                "message": "Cannot reach huggingface.co:443 (required for selected downloads).",
+            }
+        )
+
+    if caps.platform not in {"linux", "darwin", "windows"}:
+        issues.append({"category": "detection", "message": f"Unknown platform: {caps.platform}"})
+
+    return {"ok": len(issues) == 0, "issues": issues}
+
+
+def postflight_validate(
+    *,
+    whisper_paths: List[str],
+    ct2_paths: List[str],
+    gguf_paths: List[str],
+    ollama_tags: List[str],
+    registry: Dict[str, Any],
+    caps: RuntimeCapabilities,
+) -> Dict[str, Any]:
+    checks: List[Dict[str, Any]] = []
+
+    for p in whisper_paths:
+        path = Path(p)
+        checks.append({"name": "faster_whisper", "path": p, "ok": path.exists() and any(path.iterdir())})
+
+    for p in ct2_paths:
+        marker = Path(p) / "model.bin"
+        checks.append({"name": "ct2", "path": p, "ok": marker.exists()})
+
+    for p in gguf_paths:
+        path = Path(p)
+        checks.append({"name": "gguf", "path": p, "ok": path.exists() and path.is_file()})
+
+    for tag in ollama_tags:
+        checks.append({"name": "ollama", "path": f"tag:{tag}", "ok": _ollama_model_exists(tag, caps)})
+
+    # ModelRegistryService-style checks
+    checks.extend(
+        [
+            {"name": "registry_root", "path": registry["root"], "ok": Path(registry["root"]).exists()},
+            {
+                "name": "registry_faster_whisper_dir",
+                "path": registry["faster_whisper_dir"],
+                "ok": Path(registry["faster_whisper_dir"]).exists(),
+            },
+            {
+                "name": "registry_translator_dir",
+                "path": registry["translator_dir"],
+                "ok": Path(registry["translator_dir"]).exists(),
+            },
+            {
+                "name": "registry_llama_cpp_model",
+                "path": registry.get("llama_cpp_model", ""),
+                "ok": (not registry.get("llama_cpp_model")) or Path(registry["llama_cpp_model"]).exists(),
+            },
+            {
+                "name": "registry_whisper_cpp_model",
+                "path": registry.get("whisper_cpp_model", ""),
+                "ok": (not registry.get("whisper_cpp_model")) or Path(registry["whisper_cpp_model"]).exists(),
+            },
+        ]
+    )
+
+    failed = [c for c in checks if not c["ok"]]
+    return {"ok": len(failed) == 0, "checks": checks, "failed": failed}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Download/setup steps (independent, partial-success safe)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _whisper_exists(cfg: Dict[str, Any]) -> bool:
@@ -354,296 +880,128 @@ def _gguf_exists(cfg: Dict[str, Any]) -> bool:
     return (GGUF_DIR / cfg["filename"]).exists()
 
 
-def _ollama_model_exists(tag: str) -> bool:
-    """Return True when the Ollama tag is already pulled locally."""
-    try:
-        result = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True, text=True, timeout=10,
-        )
-        return tag.split(":")[0] in result.stdout
-    except Exception:
-        return False
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Downloaders
-# ─────────────────────────────────────────────────────────────────────────────
-
-def download_whisper(sizes: List[str], force: bool = False) -> List[str]:
-    """
-    Download faster-whisper models from HuggingFace.
-
-    Uses huggingface_hub.snapshot_download which:
-      • Shows a tqdm progress bar automatically.
-      • Resumes interrupted downloads via local cache.
-      • Skips already-downloaded files (unless *force* is True).
-    """
+def download_whisper(keys: List[str], force: bool) -> List[str]:
     try:
         from huggingface_hub import snapshot_download
     except ImportError:
-        print(err("huggingface_hub is required.  Run: pip install huggingface_hub>=1.9.0"))
+        print(err("huggingface_hub missing; skipping Whisper downloads."))
         return []
 
-    installed: List[str] = []
-    for size in sizes:
-        cfg = WHISPER_MODELS[size]
-        local_dir = Path(cfg["local_dir"])
-
-        if not force and _whisper_exists(cfg):
-            print(ok(f"Whisper {size} already exists — skipping (use --update to refresh)"))
-            installed.append(str(local_dir))
-            continue
-
-        print(bold(f"\n⬇  Downloading faster-whisper-{size} …"))
-        local_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            snapshot_download(
-                repo_id=cfg["repo"],
-                local_dir=str(local_dir),
-                local_dir_use_symlinks=False,
-                # Exclude large non-essential files (original PyTorch weights etc.)
-                ignore_patterns=["*.msgpack", "*.h5", "flax_model*", "tf_model*"],
-            )
-            print(ok(f"Whisper {size} → {local_dir}"))
-            installed.append(str(local_dir))
-        except Exception as exc:
-            print(err(f"Failed to download Whisper {size}: {exc}"))
-
-    return installed
+    done: List[str] = []
+    for key in keys:
+        cfg = WHISPER_MODELS[key]
+        target = Path(cfg["local_dir"])
+        with file_lock(target / ".setup.lock"):
+            if not force and _whisper_exists(cfg):
+                print(ok(f"Whisper {key} already valid; skipping."))
+                done.append(str(target.resolve()))
+                continue
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                snapshot_download(
+                    repo_id=cfg["repo"],
+                    local_dir=str(target),
+                    local_dir_use_symlinks=False,
+                    ignore_patterns=["*.msgpack", "*.h5", "flax_model*", "tf_model*"],
+                )
+                done.append(str(target.resolve()))
+                print(ok(f"Whisper {key} ready: {target}"))
+            except Exception as exc:
+                print(err(f"Whisper {key} failed: {exc}"))
+    return done
 
 
-def download_ctranslate2(model_keys: List[str], force: bool = False) -> List[str]:
-    """
-    Download an HF model and convert it to CTranslate2 int8 format.
-
-    ctranslate2.converters.TransformersConverter handles the conversion;
-    the resulting model.bin is stored in cfg['ct2_dir'].
-    """
+def download_ctranslate2(keys: List[str], force: bool) -> List[str]:
     try:
         from ctranslate2.converters import TransformersConverter
     except ImportError:
-        print(err("ctranslate2>=4.0.0 is required for model conversion."))
+        print(err("ctranslate2 missing; skipping CT2 conversions."))
         return []
 
-    installed: List[str] = []
-    for key in model_keys:
+    done: List[str] = []
+    for key in keys:
         cfg = CT2_MODELS[key]
-        ct2_dir = Path(cfg["ct2_dir"])
-
-        if not force and _ct2_exists(cfg):
-            print(ok(f"CTranslate2 {key} already exists — skipping (use --update to refresh)"))
-            installed.append(str(ct2_dir))
-            continue
-
-        print(bold(f"\n⬇  Converting {cfg['hf_repo']} → CTranslate2 int8 …"))
-        print(dim("   (one-time conversion; this may take a few minutes)"))
-        ct2_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            converter = TransformersConverter(cfg["hf_repo"], low_cpu_mem_usage=True)
-            converter.convert(str(ct2_dir), quantization="int8", force=force)
-            print(ok(f"CTranslate2 {key} → {ct2_dir}"))
-            installed.append(str(ct2_dir))
-        except Exception as exc:
-            print(err(f"Failed to convert {key}: {exc}"))
-
-    return installed
+        target = Path(cfg["ct2_dir"])
+        with file_lock(target / ".setup.lock"):
+            if not force and _ct2_exists(cfg):
+                print(ok(f"CT2 {key} already valid; skipping."))
+                done.append(str(target.resolve()))
+                continue
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                converter = TransformersConverter(cfg["hf_repo"], low_cpu_mem_usage=True)
+                converter.convert(str(target), quantization="int8", force=force)
+                done.append(str(target.resolve()))
+                print(ok(f"CT2 {key} ready: {target}"))
+            except Exception as exc:
+                print(err(f"CT2 {key} failed: {exc}"))
+    return done
 
 
-def download_gguf(model_keys: List[str], force: bool = False) -> List[str]:
-    """
-    Download GGUF model files from HuggingFace.
-
-    Uses huggingface_hub.hf_hub_download which:
-      • Shows a tqdm progress bar automatically.
-      • Is resumable — incomplete downloads are continued, not restarted.
-      • Caches in ~/.cache/huggingface/ then copies to GGUF_DIR.
-    """
+def download_gguf(keys: List[str], force: bool) -> List[str]:
     try:
         from huggingface_hub import hf_hub_download
     except ImportError:
-        print(err("huggingface_hub is required.  Run: pip install huggingface_hub>=1.9.0"))
+        print(err("huggingface_hub missing; skipping GGUF downloads."))
         return []
 
     GGUF_DIR.mkdir(parents=True, exist_ok=True)
-    installed: List[str] = []
-
-    for key in model_keys:
+    done: List[str] = []
+    for key in keys:
         cfg = GGUF_MODELS[key]
-        dest = GGUF_DIR / cfg["filename"]
-
-        if not force and _gguf_exists(cfg):
-            print(ok(f"GGUF {key} already exists — skipping (use --update to refresh)"))
-            installed.append(str(dest))
-            continue
-
-        print(bold(f"\n⬇  Downloading GGUF {key} …"))
-        try:
-            # hf_hub_download downloads to the HF cache then returns the path.
-            # We copy/move it to our GGUF_DIR for a tidy layout.
-            cached = hf_hub_download(
-                repo_id=cfg["repo"],
-                filename=cfg["filename"],
-            )
-            # Only copy when the cached file is not already inside GGUF_DIR.
-            cached_path = Path(cached)
-            if cached_path.resolve() != dest.resolve():
-                import shutil as _shutil
-                _shutil.copy2(cached, dest)
-            print(ok(f"GGUF {key} → {dest}"))
-            installed.append(str(dest))
-        except Exception as exc:
-            print(err(f"Failed to download GGUF {key}: {exc}"))
-
-    return installed
+        target = GGUF_DIR / cfg["filename"]
+        with file_lock(target.with_suffix(target.suffix + ".lock")):
+            if not force and _gguf_exists(cfg):
+                print(ok(f"GGUF {key} already valid; skipping."))
+                done.append(str(target.resolve()))
+                continue
+            try:
+                cached = hf_hub_download(repo_id=cfg["repo"], filename=cfg["filename"])
+                cached_path = Path(cached)
+                if cached_path.resolve() != target.resolve():
+                    shutil.copy2(cached, target)
+                done.append(str(target.resolve()))
+                print(ok(f"GGUF {key} ready: {target}"))
+            except Exception as exc:
+                print(err(f"GGUF {key} failed: {exc}"))
+    return done
 
 
-def pull_ollama_models(model_tags: List[str], force: bool = False) -> List[str]:
-    """
-    Pull Ollama models using the `ollama pull` CLI command.
-
-    Streams stdout so the user sees Ollama's own progress output.
-    """
-    if shutil.which("ollama") is None:
-        print(err("Ollama binary not found.  Install from https://ollama.com/download"))
+def pull_ollama_models(tags: List[str], caps: RuntimeCapabilities, force: bool) -> List[str]:
+    if not _shell_which("ollama", caps):
+        print(warn("Ollama missing; skipping Ollama pulls."))
         return []
 
-    installed: List[str] = []
-    for tag in model_tags:
-        if not force and _ollama_model_exists(tag):
-            print(ok(f"Ollama {tag} already pulled — skipping (use --update to refresh)"))
-            installed.append(tag)
+    done: List[str] = []
+    for tag in tags:
+        if not force and _ollama_model_exists(tag, caps):
+            print(ok(f"Ollama {tag} already present; skipping."))
+            done.append(tag)
             continue
-
-        print(bold(f"\n⬇  Pulling Ollama model: {tag} …"))
         try:
-            # Run `ollama pull` and let its output stream directly to the terminal
-            # so the user sees Ollama's own progress bar.
-            result = subprocess.run(
-                ["ollama", "pull", tag],
-                check=True,
-            )
-            print(ok(f"Ollama {tag} pulled successfully"))
-            installed.append(tag)
-        except subprocess.CalledProcessError as exc:
-            print(err(f"ollama pull {tag} failed (exit code {exc.returncode})"))
-        except FileNotFoundError:
-            print(err("Ollama binary disappeared mid-run."))
-            break
-
-    return installed
+            subprocess.run(["ollama", "pull", tag], check=True)
+            done.append(tag)
+            print(ok(f"Ollama {tag} ready"))
+        except Exception as exc:
+            print(err(f"Ollama {tag} failed: {exc}"))
+    return done
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Interactive selection menu
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _print_catalog(
-    title: str,
-    catalog: Dict[str, Dict[str, Any]],
-    recommended: Optional[str] = None,
-    vram_gb: Optional[float] = None,
-) -> None:
-    """Print a numbered list of models with their descriptions."""
-    print(f"\n{bold(title)}")
-    print(dim("  " + "─" * 66))
-    for i, (key, cfg) in enumerate(catalog.items(), 1):
-        mark = ""
-        if recommended and key == recommended:
-            mark = _c("32", " ← recommended")
-        elif vram_gb is not None and cfg.get("vram_gb", 0) > vram_gb:
-            mark = _c("33", " (may be too large for your GPU)")
-        desc = cfg.get("description", key)
-        print(f"  {dim(str(i)+'.'):>5}  {key:<30} {dim(desc)}{mark}")
-    print(f"  {dim('0.'):>5}  {'(none — skip this category)':<30}")
-
-
-def _ask_choices(catalog: Dict[str, Dict[str, Any]]) -> List[str]:
-    """
-    Prompt the user to pick one or more entries from *catalog*.
-
-    Accepts: space/comma-separated numbers, 'all', or '0' to skip.
-    Returns a list of selected keys.
-    """
-    keys = list(catalog.keys())
-    while True:
-        raw = input(dim("  Enter numbers (e.g. 1 3), 'all', or 0 to skip: ")).strip()
-        if raw in ("0", ""):
-            return []
-        if raw.lower() == "all":
-            return keys
-        parts = raw.replace(",", " ").split()
-        try:
-            chosen = []
-            for p in parts:
-                idx = int(p)
-                if idx == 0:
-                    return []
-                if 1 <= idx <= len(keys):
-                    chosen.append(keys[idx - 1])
-                else:
-                    raise ValueError
-            return list(dict.fromkeys(chosen))  # deduplicate, preserve order
-        except ValueError:
-            print(warn(f"Invalid input '{raw}'. Use numbers 1-{len(keys)}, 'all', or 0."))
-
-
-def interactive_menu(gpu: Dict[str, Any]) -> Tuple[
-    List[str], List[str], List[str], List[str]
-]:
-    """
-    Run the interactive model-selection wizard.
-
-    Returns (whisper_sizes, ct2_keys, gguf_keys, ollama_tags).
-    """
-    vram = gpu.get("vram_gb")  # may be None for Apple Silicon
-
-    print(bold("\n╔══════════════════════════════════════════════════╗"))
-    print(bold("║       RecordNote — Local Model Setup Wizard      ║"))
-    print(bold("╚══════════════════════════════════════════════════╝"))
-    print(f"\n  Detected hardware: {gpu['label']}")
-    print(f"  {info(recommend_sizes(gpu))}")
-
-    # ── Whisper ───────────────────────────────────────────────────────────────
-    _print_catalog("1.  faster-whisper  (speech-to-text)", WHISPER_MODELS,
-                   recommended="medium", vram_gb=vram)
-    whisper_sizes = _ask_choices(WHISPER_MODELS)
-
-    # ── CTranslate2 ───────────────────────────────────────────────────────────
-    _print_catalog("2.  CTranslate2 / NLLB-200  (translation)", CT2_MODELS,
-                   recommended="nllb-200-600M", vram_gb=vram)
-    ct2_keys = _ask_choices(CT2_MODELS)
-
-    # ── GGUF ──────────────────────────────────────────────────────────────────
-    _print_catalog("3.  llama.cpp GGUF  (local LLM — summarisation)", GGUF_MODELS,
-                   recommended="qwen2.5-7b-instruct", vram_gb=vram)
-    gguf_keys = _ask_choices(GGUF_MODELS)
-
-    # ── Ollama ────────────────────────────────────────────────────────────────
-    ollama_available = shutil.which("ollama") is not None
-    if not ollama_available:
-        print(warn("\n4.  Ollama  — binary not found, skipping."))
-        print(dim("       Install from https://ollama.com/download to enable."))
-        ollama_tags: List[str] = []
-    else:
-        _print_catalog("4.  Ollama  (pull via ollama CLI)", OLLAMA_MODELS,
-                       recommended="llama3.1:8b", vram_gb=vram)
-        ollama_tags = _ask_choices(OLLAMA_MODELS)
-
-    return whisper_sizes, ct2_keys, gguf_keys, ollama_tags
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Installation summary
+# Reporting
 # ─────────────────────────────────────────────────────────────────────────────
 
 def print_summary(
+    *,
     whisper_paths: List[str],
-    ct2_paths:     List[str],
-    gguf_paths:    List[str],
-    ollama_tags:   List[str],
+    ct2_paths: List[str],
+    gguf_paths: List[str],
+    ollama_tags: List[str],
+    registry: Dict[str, Any],
+    env_updates: Dict[str, str],
+    export_paths: Dict[str, str],
+    postflight: Dict[str, Any],
 ) -> None:
-    """Print a table of installed models and configuration hints."""
     print(bold("\n\n╔══════════════════════════════════════════════════╗"))
     print(bold("║            Installation Summary                  ║"))
     print(bold("╚══════════════════════════════════════════════════╝\n"))
@@ -651,186 +1009,232 @@ def print_summary(
     def _section(title: str, items: List[str], prefix: str = "") -> None:
         print(f"  {bold(title)}")
         if items:
-            for p in items:
-                print(f"      {ok(prefix + p)}")
+            for item in items:
+                print(f"      {ok(prefix + item)}")
         else:
-            print(f"      {dim('(none installed)')}")
+            print(f"      {dim('(none)')}")
         print()
 
-    _section("faster-whisper models:", whisper_paths)
-    _section("CTranslate2 models:  ", ct2_paths)
-    _section("GGUF models:         ", gguf_paths)
-    _section("Ollama models:       ", ollama_tags, prefix="tag: ")
+    _section("faster-whisper:", whisper_paths)
+    _section("CTranslate2:", ct2_paths)
+    _section("GGUF:", gguf_paths)
+    _section("Ollama:", ollama_tags, prefix="tag:")
 
-    # ── Configuration hints ──────────────────────────────────────────────────
-    print(bold("  Configuration hints"))
-    print(dim("  " + "─" * 66))
-
-    if gguf_paths:
-        print(f"\n  {info('llama.cpp — set in your .env file:')}")
-        for p in gguf_paths:
-            print(f"      {_c('33', f'LLAMA_CPP_MODEL_PATH={p}')}")
-        print(dim("      (choose whichever GGUF model you prefer as the default)"))
-
-    if whisper_paths:
-        # The app reads MODEL_SIZE from its own source; remind the user.
-        sizes = [Path(p).name.replace("faster-whisper-", "") for p in whisper_paths]
-        size_str = " | ".join(sizes)
-        inner_text = f'MODEL_SIZE = "{sizes[0]}"'
-        print(f"\n  {info('Whisper — edit MODEL_SIZE in utils/transcribe.py:')}")
-        print(f"      {_c('33', inner_text)}  {dim(f'# available: {size_str}')}")
-
-    if ct2_paths:
-        print(f"\n  {info('CTranslate2 — already auto-detected by utils/translate.py')}")
-        for p in ct2_paths:
-            print(f"      {dim(p)}")
-
+    print(f"  {bold('Registry')} ")
+    for k in ("root", "faster_whisper_dir", "translator_dir", "llama_cpp_model", "whisper_cpp_model"):
+        print(f"      {k}={registry.get(k, '')}")
     print()
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# List-all mode (--list flag)
-# ─────────────────────────────────────────────────────────────────────────────
-
-def print_all_models() -> None:
-    """Print every available model in every catalogue and exit."""
-
-    def _table(title: str, catalog: Dict[str, Dict[str, Any]]) -> None:
-        print(bold(f"\n{title}"))
-        print(dim("  " + "─" * 70))
-        for key, cfg in catalog.items():
-            desc = cfg.get("description", "")
-            vram = cfg.get("vram_gb")
-            vram_str = f" [{vram} GB VRAM]" if vram else ""
-            print(f"    {key:<34} {dim(desc)}{dim(vram_str)}")
-
-    _table("faster-whisper models", WHISPER_MODELS)
-    _table("CTranslate2 / NLLB-200 models", CT2_MODELS)
-    _table("GGUF models (llama.cpp)", GGUF_MODELS)
-    _table("Ollama models", OLLAMA_MODELS)
+    print(f"  {bold('Updated env keys')} ")
+    for k, v in env_updates.items():
+        print(f"      {k}={v}")
     print()
 
+    print(f"  {bold('Activation instructions')} ")
+    print(f"      POSIX: source {export_paths['posix']}")
+    print(f"      PowerShell: . {export_paths['powershell']}")
+    print(f"      CMD: call {export_paths['cmd']}")
+    print()
+
+    if postflight["ok"]:
+        print(ok("Postflight validation passed."))
+    else:
+        print(warn("Postflight validation found issues (partial success)."))
+        for row in postflight["failed"]:
+            print(f"      {err(row['name'])} {row['path']}")
+
+
+def machine_summary(
+    *,
+    caps: RuntimeCapabilities,
+    registry: Dict[str, Any],
+    gpu: Dict[str, Any],
+    preflight: Dict[str, Any],
+    postflight: Dict[str, Any],
+    env_updates: Dict[str, str],
+) -> None:
+    print("\n=== SETUP_SUMMARY_JSON ===")
+    print(
+        json.dumps(
+            {
+                "event": "setup_models_summary",
+                "runtime": {
+                    "platform": caps.platform,
+                    "machine": caps.machine,
+                    "python": caps.python_version,
+                    "ci": caps.ci,
+                    "container": caps.container,
+                    "wsl": caps.wsl,
+                    "virtualenv": caps.virtualenv,
+                },
+                "gpu": gpu,
+                "registry": registry,
+                "preflight": preflight,
+                "postflight": postflight,
+                "env_updates": env_updates,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Default 'sensible' selections used by --all
-# ─────────────────────────────────────────────────────────────────────────────
-
-def default_selections(gpu: Dict[str, Any]) -> Tuple[
-    List[str], List[str], List[str], List[str]
-]:
-    """
-    Return a sensible default set of models based on available GPU VRAM.
-
-    Used when `--all` is passed so users don't have to pick interactively.
-    """
-    vram = gpu.get("vram_gb") or 0
-    gtype = gpu["type"]
-
-    # Apple Silicon has plenty of unified memory — go for the good defaults.
-    if gtype == "apple_silicon" or vram >= 8:
-        whisper = ["medium"]
-        gguf    = ["qwen2.5-7b-instruct"]
-        ollama  = ["llama3.1:8b"]
-    elif vram >= 4:
-        whisper = ["small"]
-        gguf    = ["llama3.2-3b-instruct"]
-        ollama  = ["phi3:mini"]
-    else:  # CPU-only or very limited GPU
-        whisper = ["base"]
-        gguf    = ["llama3.2-3b-instruct"]
-        ollama  = ["phi3:mini"]
-
-    # Always include the default 600M translation model.
-    ct2 = ["nllb-200-600M"]
-
-    # Skip Ollama if the binary is not installed.
-    if shutil.which("ollama") is None:
-        ollama = []
-
-    return whisper, ct2, gguf, ollama
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Entry point
+# Entrypoint
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="setup_models.py",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description=textwrap.dedent("""\
-            RecordNote — local AI model setup utility.
+        description=textwrap.dedent(
+            """\
+            RecordNote model setup tool.
 
-            Downloads and prepares faster-whisper, CTranslate2, GGUF (llama.cpp),
-            and Ollama models for offline operation.
-        """),
+            Orchestrates faster-whisper, CTranslate2, GGUF and Ollama setup.
+            """
+        ),
     )
-    parser.add_argument(
-        "--all",
-        action="store_true",
-        help="Non-interactively download a sensible default set of models.",
-    )
-    parser.add_argument(
-        "--update",
-        action="store_true",
-        help="Force re-download / re-conversion even if models already exist.",
-    )
-    parser.add_argument(
-        "--list",
-        action="store_true",
-        help="Print all available models in every category and exit.",
-    )
-    parser.add_argument(
-        "--skip-deps",
-        action="store_true",
-        help="Skip the dependency check at startup.",
-    )
+    parser.add_argument("--all", action="store_true", help="Use non-interactive defaults.")
+    parser.add_argument("--non-interactive", action="store_true", help="Force non-interactive mode.")
+    parser.add_argument("--update", action="store_true", help="Refresh even if assets already valid.")
+    parser.add_argument("--list", action="store_true", help="List model catalogs and exit.")
+    parser.add_argument("--skip-deps", action="store_true", help="Skip dependency check.")
+    parser.add_argument("--model-root", default="", help="Explicit model root.")
+    parser.add_argument("--llama-cpp-model-path", default="", help="Explicit LLAMA_CPP_MODEL_PATH.")
+    parser.add_argument("--whisper-cpp-model-path", default="", help="Explicit STT_PROVIDER_WHISPER_CPP_MODEL.")
+    parser.add_argument("--nllb-model-dir", default="", help="Explicit NLLB_MODEL_DIR.")
+    parser.add_argument("--env-file", default=str((SCRIPT_DIR / ".env").resolve()), help="Path to .env to update.")
     args = parser.parse_args()
 
-    # ── --list: just print the catalogue and exit ─────────────────────────────
     if args.list:
-        print_all_models()
-        sys.exit(0)
+        print(bold("faster-whisper:"))
+        print("  " + ", ".join(WHISPER_MODELS.keys()))
+        print(bold("CTranslate2:"))
+        print("  " + ", ".join(CT2_MODELS.keys()))
+        print(bold("GGUF:"))
+        print("  " + ", ".join(GGUF_MODELS.keys()))
+        print(bold("Ollama:"))
+        print("  " + ", ".join(OLLAMA_MODELS.keys()))
+        return
 
-    # ── Dependency check ──────────────────────────────────────────────────────
+    caps = detect_runtime_capabilities()
+    print(bold("\n── Runtime capability detection ─────────────────────────────────────────"))
+    print(info(f"platform={caps.platform}, machine={caps.machine}, python={caps.python_version}"))
+    print(info(f"ci={caps.ci}, container={caps.container}, wsl={caps.wsl}, virtualenv={caps.virtualenv}"))
+
+    registry = discover_model_registry(
+        model_root=args.model_root or None,
+        llama_cpp_model_path=args.llama_cpp_model_path or None,
+        whisper_cpp_model_path=args.whisper_cpp_model_path or None,
+        nllb_model_dir=args.nllb_model_dir or None,
+        caps=caps,
+    )
+
+    low_conf = [k for k, v in registry.get("confidence", {}).items() if v == "low"]
+    if low_conf:
+        print(warn(f"Auto-detection uncertain for: {', '.join(low_conf)}. Using conservative defaults."))
+
     if not args.skip_deps:
         print(bold("\n── Dependency check ─────────────────────────────────────────────────"))
-        check_dependencies()
+        deps_ok, dep_warn = check_dependencies(caps, need_ollama=False)
+        if not deps_ok:
+            raise SetupError("Dependency check failed.", category="dependency")
+        for w in dep_warn:
+            print(warn(w))
 
-    # ── GPU detection ─────────────────────────────────────────────────────────
-    print(bold("\n── Hardware detection ───────────────────────────────────────────────"))
     gpu = detect_gpu()
-    print(info(f"GPU: {gpu['label']}"))
-    print(info(f"Recommendation: {recommend_sizes(gpu)}"))
+    print(bold("\n── Hardware detection ───────────────────────────────────────────────"))
+    print(info(gpu["label"]))
 
-    # ── Model selection ───────────────────────────────────────────────────────
-    if args.all:
-        whisper_sizes, ct2_keys, gguf_keys, ollama_tags = default_selections(gpu)
-        print(bold("\n── Default selections (--all) ───────────────────────────────────────"))
-        print(info(f"Whisper:      {whisper_sizes or '(none)'}"))
-        print(info(f"CTranslate2:  {ct2_keys or '(none)'}"))
-        print(info(f"GGUF:         {gguf_keys or '(none)'}"))
-        print(info(f"Ollama:       {ollama_tags or '(none)'}"))
+    non_interactive = bool(args.all or args.non_interactive or caps.ci)
+    if non_interactive:
+        whisper_sel, ct2_sel, gguf_sel, ollama_sel = default_selections(gpu, caps)
     else:
-        whisper_sizes, ct2_keys, gguf_keys, ollama_tags = interactive_menu(gpu)
+        whisper_sel, ct2_sel, gguf_sel, ollama_sel = interactive_menu(caps)
 
-    # ── Nothing selected ──────────────────────────────────────────────────────
-    if not any([whisper_sizes, ct2_keys, gguf_keys, ollama_tags]):
-        print(warn("\nNo models selected — nothing to do."))
-        sys.exit(0)
+    if not any([whisper_sel, ct2_sel, gguf_sel, ollama_sel]):
+        print(warn("No models selected; nothing to do."))
+        return
 
-    # ── Downloads ─────────────────────────────────────────────────────────────
-    force = args.update
+    preflight = preflight_validate(caps, registry, require_network=bool(whisper_sel or ct2_sel or gguf_sel))
+    if not preflight["ok"]:
+        print(err("Preflight failed:"))
+        for issue in preflight["issues"]:
+            print(f"  - [{issue['category']}] {issue['message']}")
+        machine_summary(caps=caps, registry=registry, gpu=gpu, preflight=preflight, postflight={"ok": False, "checks": [], "failed": []}, env_updates={})
+        raise SetupError("Preflight validation failed.", category="validation")
+
     print(bold("\n── Downloading / preparing models ───────────────────────────────────"))
+    whisper_paths = download_whisper(whisper_sel, force=args.update)
+    ct2_paths = download_ctranslate2(ct2_sel, force=args.update)
+    gguf_paths = download_gguf(gguf_sel, force=args.update)
+    ollama_done = pull_ollama_models(ollama_sel, caps=caps, force=args.update)
 
-    whisper_paths = download_whisper(whisper_sizes, force=force)
-    ct2_paths     = download_ctranslate2(ct2_keys, force=force)
-    gguf_paths    = download_gguf(gguf_keys, force=force)
-    ollama_done   = pull_ollama_models(ollama_tags, force=force)
+    if whisper_paths:
+        registry["faster_whisper_dir"] = str(Path(whisper_paths[0]).resolve())
+        n = Path(whisper_paths[0]).name
+        if n.startswith("faster-whisper-"):
+            registry["faster_whisper_model"] = n.replace("faster-whisper-", "")
+    if ct2_paths:
+        registry["translator_dir"] = str(Path(ct2_paths[0]).resolve())
+    if gguf_paths:
+        registry["llama_cpp_model"] = str(Path(gguf_paths[0]).resolve())
 
-    # ── Summary ───────────────────────────────────────────────────────────────
-    print_summary(whisper_paths, ct2_paths, gguf_paths, ollama_done)
+    env_updates = {
+        "MODEL_REGISTRY_ROOT": registry["root"],
+        "STT_PROVIDER_FASTER_WHISPER_MODEL_DIR": registry["faster_whisper_dir"],
+        "STT_PROVIDER_FASTER_WHISPER_MODEL": registry["faster_whisper_model"],
+        "NLLB_MODEL_DIR": registry["translator_dir"],
+        "LLAMA_CPP_MODEL_PATH": registry.get("llama_cpp_model", ""),
+        "STT_PROVIDER_WHISPER_CPP_MODEL": registry.get("whisper_cpp_model", ""),
+    }
+
+    env_file = Path(args.env_file).expanduser().resolve()
+    upsert_env_file(env_file, env_updates)
+    export_paths = write_export_scripts(SCRIPT_DIR, env_updates)
+
+    postflight = postflight_validate(
+        whisper_paths=whisper_paths,
+        ct2_paths=ct2_paths,
+        gguf_paths=gguf_paths,
+        ollama_tags=ollama_done,
+        registry=registry,
+        caps=caps,
+    )
+
+    print_summary(
+        whisper_paths=whisper_paths,
+        ct2_paths=ct2_paths,
+        gguf_paths=gguf_paths,
+        ollama_tags=ollama_done,
+        registry=registry,
+        env_updates=env_updates,
+        export_paths=export_paths,
+        postflight=postflight,
+    )
+
+    machine_summary(
+        caps=caps,
+        registry=registry,
+        gpu=gpu,
+        preflight=preflight,
+        postflight=postflight,
+        env_updates=env_updates,
+    )
+
+    if not postflight["ok"]:
+        raise SetupError("Completed with partial success; check postflight failures.", category="validation")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SetupError as exc:
+        _json_log({"event": "setup_error", "category": exc.category, "message": str(exc)})
+        print(err(f"Setup failed [{exc.category}]: {exc}"))
+        sys.exit(1)
+    except KeyboardInterrupt:
+        _json_log({"event": "setup_error", "category": "runtime", "message": "Interrupted by user"})
+        print(err("Interrupted by user."))
+        sys.exit(130)
