@@ -47,9 +47,9 @@
 ```
 RecordNote/
 ├── main.py                      # FastAPI bootstrap: lifespan, middleware, router registration
-├── auth.py                      # SQLite-backed auth: JWT, bcrypt, password reset
 ├── setup_models.py
 ├── app/
+│   ├── auth.py                  # SQLite-backed auth: JWT, bcrypt, password reset
 │   ├── api/
 │   │   ├── dependencies/        # DI providers for services
 │   │   ├── config.py            # Runtime config endpoints
